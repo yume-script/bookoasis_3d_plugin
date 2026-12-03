@@ -189,3 +189,37 @@ def test_doumi_greeting_and_commands(prov):
     cfg = fakecore.PLUGIN_CONFIG["bookoasis_3d_plugin"]
     assert cfg.get("_CHAT_HISTORY")   # 대화 기록이 BO3D 플러그인 설정에 저장됨
     fakecore.REQUEST_ARGS.clear()
+
+
+def test_bundles_up_to_date():
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import build_bundles
+    for name, text in build_bundles.build().items():
+        assert open(os.path.join(ROOT, name), encoding="utf-8").read() == text, name + " - python3 tools/build_bundles.py"
+
+
+def test_doumi_on_off(prov):
+    fakecore.REQUEST_ARGS.clear()
+    fakecore.PLUGIN_CONFIG.clear()
+    assert prov.config_schema[0]["key"] == "DOUMI_ENABLED"
+    st = prov.run_context_menu_action("general", "doumi", {})
+    assert st["enabled"] is True and st["on"] is True
+    # 사람마다 끄기: 마스코트를 주지 않고, 홈 위젯은 카드만, 다른 사람은 그대로
+    assert prov.run_context_menu_action("general", "doumi", {"on": False})["on"] is False
+    assert prov.run_context_menu_action("general", "doumi_js", {})["success"] is False
+    r = prov.get_dashboard_data("general")
+    assert r["success"] and r["items"][0]["doumi_me"] is False and "reply" not in r
+    fakecore.REQUEST_ARGS["message"] = "/통계"
+    assert prov.get_dashboard_data("general")["success"] is False
+    fakecore.REQUEST_ARGS.clear()
+    fakecore.SESSION.update(username="other")
+    assert prov.run_context_menu_action("general", "doumi_js", {})["success"] is True
+    fakecore.SESSION.update(username="admin")
+    assert prov.run_context_menu_action("general", "doumi", {"on": True})["on"] is True
+    # 관리자가 끄기: 모두 꺼짐
+    fakecore.PLUGIN_CONFIG["bookoasis_3d_plugin"] = {"DOUMI_ENABLED": "0"}
+    assert prov.run_context_menu_action("general", "doumi", {})["enabled"] is False
+    assert prov.run_context_menu_action("general", "doumi_js", {})["success"] is False
+    r = prov.get_dashboard_data("general")
+    assert r["success"] and r["items"][0]["doumi"] is False
+    fakecore.PLUGIN_CONFIG.clear()

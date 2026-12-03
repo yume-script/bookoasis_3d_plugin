@@ -32,7 +32,7 @@ def _bridge():
 
 def _doumi_schema():
     try:
-        return _bridge().config_schema()
+        return [_bridge().ENABLE_FIELD] + _bridge().config_schema()
     except Exception:  # noqa: BLE001 - 독서도우미를 못 읽어도 3D 서재는 뜨게
         log.exception("독서도우미 설정 항목을 읽지 못했습니다")
         return []
@@ -71,20 +71,47 @@ class Bookoasis3dPluginMetadataProvider(BaseMetadataProvider):
         except Exception:  # noqa: BLE001 - 서재가 안 떠도 BookOasis는 그대로
             log.exception("BO3D 백그라운드 시작 실패")
 
+    def _doumi_state(self, db_type):
+        """(관리자가 켰는지, 이 사람이 켰는지)"""
+        cfg = self.get_plugin_config(db_type, default={}) or {}
+        user = str(session.get("username") or "")
+        return _bridge().enabled(cfg), _bridge().user_on(user)
+
     def get_dashboard_data(self, db_type, limit=10):
         """홈 위젯 카드 데이터 + 독서도우미 채팅 한 턴 (마스코트가 ?message=&history=로 부른다)"""
-        doumi = _bridge().make(self.id)
-        res = doumi.get_dashboard_data(db_type, limit=limit)
+        admin_on, me_on = self._doumi_state(db_type)
+        card = {"widget_type": "reading_doumi", "bo3d": True, "doumi": admin_on, "doumi_me": me_on}
+        if not admin_on or not me_on:
+            # 꺼져 있어도 카드는 그린다 (3D 서재 단추, 사람마다 다시 켜기). 채팅은 받지 않는다.
+            try:
+                from flask import request
+                asked = bool((request.args.get("message") or "").strip())
+            except Exception:  # noqa: BLE001
+                asked = False
+            if asked:
+                return {"success": False, "error": "독서도우미가 꺼져 있습니다."}
+            return {"success": True, "items": [card]}
+        res = _bridge().make(self.id).get_dashboard_data(db_type, limit=limit)
         if isinstance(res, dict) and isinstance(res.get("items"), list):
             for item in res["items"]:
                 if isinstance(item, dict) and item.get("widget_type") == "reading_doumi":
-                    item["bo3d"] = True
+                    item.update({k: v for k, v in card.items() if k != "widget_type"})
         return res
 
     def run_context_menu_action(self, db_type, action_id, context):
         rpc = _rpc()
         user = rpc.user_from_session(session)
+        if action_id == "doumi":   # 독서도우미 켜짐 상태 / 이 사람의 켜기·끄기 ({on: true|false}를 주면 바꿈)
+            if isinstance(context, dict) and "on" in context:
+                _bridge().set_user(user["username"], bool(context.get("on")))
+            admin_on, me_on = self._doumi_state(db_type)
+            return {"success": True, "enabled": admin_on, "on": me_on}
         if action_id == "doumi_js":   # 독서도우미 마스코트 (홈 위젯·3D 서재 탭이 띄움)
+            admin_on, me_on = self._doumi_state(db_type)
+            if not admin_on:
+                return {"success": False, "error": "관리자가 독서도우미를 꺼 두었습니다."}
+            if not me_on:
+                return {"success": False, "error": "독서도우미를 꺼 두었습니다.", "off": True}
             return {"success": True, "js": _bridge().script(self.id), "version": _bridge().version()}
         if action_id == "page":
             from .boa3d import page

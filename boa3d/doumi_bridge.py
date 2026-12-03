@@ -80,3 +80,50 @@ def script(plugin_id):
     with _LOCK:
         _JS.update(sig=sig, js=js)
     return js
+
+
+# ── 켜고 끄기: 관리자(플러그인 설정 DOUMI_ENABLED) + 사람마다(내 마스코트 켜기/끄기) ──
+ENABLE_KEY = "DOUMI_ENABLED"
+ENABLE_FIELD = {
+    "key": ENABLE_KEY,
+    "label": "독서도우미 쓰기 - 끄면 마스코트·홈 위젯 대화가 모두 꺼지고 3D 서재만 씁니다 (사람마다 끄는 것은 홈 위젯·3D 서재 탭의 [독서도우미] 단추)",
+    "type": "select",
+    "default": "1",
+    "options": [{"value": "1", "label": "켬"}, {"value": "0", "label": "끔"}],
+}
+_PREF_LOCK = threading.Lock()
+
+
+def enabled(cfg):
+    return str((cfg or {}).get(ENABLE_KEY, "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def _prefs_path():
+    return os.path.join(config.data_dir(), "doumi_users.json")
+
+
+def _prefs():
+    import json
+    try:
+        with open(_prefs_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def user_on(username):
+    """이 사람이 마스코트를 쓰는지 (정하지 않았으면 켬)"""
+    return _prefs().get(str(username), True) is not False
+
+
+def set_user(username, on):
+    import json
+    with _PREF_LOCK:
+        d = _prefs()
+        d[str(username)] = bool(on)
+        tmp = _prefs_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        config.replace_file(tmp, _prefs_path())
+    return bool(on)

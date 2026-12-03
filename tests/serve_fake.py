@@ -24,7 +24,7 @@ HOST = """<!doctype html><html><head><meta charset="utf-8"><title>fake BookOasis
 </body></html>"""
 
 
-HOME = """<!doctype html><html><head><meta charset="utf-8"><title>fake BookOasis home</title></head>
+HOME = """<!doctype html><html><head><meta charset="utf-8"><title>fake BookOasis home</title><style>%s</style></head>
 <body style="margin:0;background:#222;color:#eee"><div id="w" style="width:420px;margin:20px"></div><div id="c"></div>
 <script>
 window.selectCategory = function (id) {   // 코어의 카테고리 이동 흉내: 플러그인 탭을 그린다
@@ -56,7 +56,7 @@ class H(BaseHTTPRequestHandler):
             html = HOST % (_read("style.css"), json.dumps(_read("index.html")), json.dumps(_read("script.js")))
             return self._send(200, html.encode(), "text/html; charset=utf-8")
         if path == "/home":
-            html = HOME % (json.dumps(_read("index.html")), json.dumps(_read("script.js")))
+            html = HOME % (_read("style.css"), json.dumps(_read("index.html")), json.dumps(_read("script.js")))
             return self._send(200, html.encode(), "text/html; charset=utf-8")
         if path == "/api/media/dashboard/widgets/bookoasis_3d_plugin/data":
             from urllib.parse import parse_qs
