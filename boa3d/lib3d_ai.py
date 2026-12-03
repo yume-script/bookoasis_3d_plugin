@@ -1,13 +1,13 @@
 """BookOasis 3D 서재 AI
 
 - 손님 대화: 지금 층의 보관함에서 책 한 권을 무작위로 골라, 두 손님이 그 책 이야기를 나누는 짧은 대화를 LLM이 쓴다.
-- 질문하기: BookOasis MCP 서버(tools/mcp_server.py, stdio)의 읽기 전용 도구를 LLM에 붙여 서재에 대한 질문에 답한다.
+- 질문하기·AI 직원: 서재 도구(코어 DB 읽기 전용)와 기본 도구를 LLM에 붙여 답한다. 외부 MCP는 쓰지 않는다 (BookOasis 자체 MCP가 있음).
 
 LLM은 두 가지로 부른다:
   openai     OpenAI 호환 /chat/completions (LiteLLM·Ollama·LM Studio·OpenAI 등) - 표준 라이브러리만 씀
   anthropic  Claude API (anthropic 패키지 필요: pip install anthropic)
 
-설정은 .env에 저장한다 (save_env는 파일 권한 0600):
+설정은 플러그인 데이터 폴더의 settings.json에 저장한다 (파일 권한 0600):
   LIB3D_AI_PROVIDER     openai(기본) | anthropic
   LIB3D_AI_BASE_URL     OpenAI 호환 API 주소 (예: http://192.168.0.10:4000/v1)
   LIB3D_AI_API_KEY      API 키 (anthropic에서 비우면 ANTHROPIC_API_KEY 등 SDK 기본 인증)
@@ -15,8 +15,6 @@ LLM은 두 가지로 부른다:
   LIB3D_AI_CHAT         손님 대화 켜기 (기본 false)
   LIB3D_AI_CHAT_SEC     대화 사이 최소 간격(초, 기본 60) - 호출 비용을 묶는다
   LIB3D_AI_ASK          질문하기 켜기 (기본 false)
-  (플러그인판) BookOasis 도구는 코어 DB를 직접 읽는다 - LIB3D_MCP_COMMAND는 쓰지 않는다
-  LIB3D_MCP_SERVERS     추가 MCP, 한 줄에 '이름 = http(s) 주소' (도구 이름은 '이름__도구', 실행 명령은 플러그인에서 못 씀)
   LIB3D_AI_BUILTIN      기본 도구(지금 시각·날씨·웹 페이지 읽기) 켜기 (기본 true)
 """
 import ipaddress
@@ -39,15 +37,11 @@ DEFAULT_MODEL = "claude-opus-5-5"
 # 거절(refusal) 시 서버가 다른 모델로 이어 받는 기능("default")을 받는 모델
 _FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-sonnet-5-5")
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
-# BookOasis MCP 도구 중 읽기 전용만 쓴다 (쓰기·제안 도구는 붙이지 않는다)
-READ_ONLY_TOOLS = ("search_books", "get_random_book", "get_library_stats", "find_missing_cover",
-                   "find_missing_genre_and_tags", "find_missing_offsets", "find_duplicate_series", "list_problems",
-                   "get_problem_card", "diagnose_book", "get_version", "run_readonly_query", "call_api")
 TOOL_RESULT_MAX = 40000   # 도구 결과가 이보다 길면 잘랐다고 표시하고 자른다
 ASK_MAX_STEPS = 10
 
 KEYS = ("LIB3D_AI_PROVIDER", "LIB3D_AI_BASE_URL", "LIB3D_AI_API_KEY", "LIB3D_AI_MODEL", "LIB3D_AI_CHAT", "LIB3D_AI_CHAT_SEC", "LIB3D_AI_ASK",
-        "LIB3D_MCP_COMMAND", "LIB3D_MCP_SERVERS", "LIB3D_AI_BUILTIN", "LIB3D_AI_DAILY")
+        "LIB3D_AI_BUILTIN", "LIB3D_AI_DAILY")
 
 
 # ── 설정 ──
@@ -88,7 +82,6 @@ def flags():
 def settings():
     return dict(flags(), provider=provider(), base_url=config.env("LIB3D_AI_BASE_URL"), model=model(),
                 api_key_set=bool(config.env("LIB3D_AI_API_KEY") or (provider() == "anthropic" and config.env("ANTHROPIC_API_KEY"))),
-                mcp_command=config.env("LIB3D_MCP_COMMAND"), mcp_servers=config.env("LIB3D_MCP_SERVERS"),
                 builtin=builtin_on(), daily=daily_limit(), budget=budget(), sdk=sdk_ok(), fixed=config.overridden(list(KEYS)))
 
 
@@ -114,14 +107,6 @@ def save(values):
         out["LIB3D_AI_BASE_URL"] = url
     if "model" in values:
         out["LIB3D_AI_MODEL"] = str(values["model"] or "").strip()
-    if "mcp_command" in values:
-        out["LIB3D_MCP_COMMAND"] = str(values["mcp_command"] or "").strip()
-    if "mcp_servers" in values:
-        text = str(values["mcp_servers"] or "").replace("\r", "").strip()
-        for ln in text.split("\n"):
-            if ln.strip() and not ln.strip().startswith("#") and "=" not in ln:
-                raise ValueError("추가 MCP는 한 줄에 '이름 = 실행 명령 또는 http(s) 주소' 형식으로 적어 주세요: " + ln.strip())
-        out["LIB3D_MCP_SERVERS"] = text
     if "daily" in values:
         try:
             out["LIB3D_AI_DAILY"] = str(max(0, min(100000, int(values["daily"]))))
@@ -138,8 +123,6 @@ def save(values):
         raise ValueError("실제 환경변수로 지정돼 있어 화면에서 바꿀 수 없습니다: " + ", ".join(fixed))
     if out:
         config.save_env(out)
-    if "LIB3D_MCP_COMMAND" in out or "LIB3D_MCP_SERVERS" in out:
-        stop_all()
     return settings()
 
 
@@ -424,7 +407,7 @@ def chat(lib_keys):
     return out
 
 
-# ── MCP 연결 (stdio 자식 프로세스 또는 HTTP) ──
+# ── 도구 결과 다듬기 ──
 def _clip(text):
     if len(text) > TOOL_RESULT_MAX:
         text = text[:TOOL_RESULT_MAX] + "\n...(결과가 길어 %d자 중 앞부분만 보냄)" % len(text)
@@ -438,7 +421,7 @@ def _result_text(res):
 
 
 class DbTools:
-    """플러그인판 'bookoasis' 도구: BookOasis MCP 서버(자식 프로세스) 대신 코어 DB를 바로 읽는다 (읽기 전용).
+    """서재 도구 (이름 'bookoasis'): 코어 DB를 바로 읽는다 (읽기 전용). AI 직원이 책을 찾고 가리킬 때 쓴다.
     성인 세션은 AI 도구로 보이지 않는다."""
     name = "bookoasis"
     TOOLS = [
@@ -515,75 +498,6 @@ class DbTools:
 
     def stop(self):
         pass
-
-
-class HttpMcpClient:
-    """원격 MCP 서버 (Streamable HTTP): JSON-RPC를 POST로 보내고 JSON 또는 SSE(data:) 응답을 읽는다"""
-
-    def __init__(self, name, url, headers=None):
-        self.name, self.url, self.headers = name, url, headers or {}
-        self.session = None
-        self.seq = 0
-        self.tools = []
-        self.lock = threading.Lock()
-
-    def stop(self):
-        self.session, self.tools = None, []
-
-    def _post(self, obj, timeout=90):
-        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-06-18"}
-        h.update(self.headers)
-        if self.session:
-            h["Mcp-Session-Id"] = self.session
-        req = Request(self.url, data=json.dumps(obj, ensure_ascii=False).encode("utf-8"), headers=h)
-        try:
-            with urlopen(req, timeout=timeout) as r:
-                self.session = r.headers.get("Mcp-Session-Id") or self.session
-                body = r.read().decode("utf-8", "replace")
-                ctype = r.headers.get("Content-Type") or ""
-        except HTTPError as error:
-            raise RuntimeError("MCP '%s' HTTP %s: %s" % (self.name, error.code, error.read().decode("utf-8", "replace")[:200])) from error
-        except (URLError, OSError) as error:
-            raise RuntimeError("MCP '%s'(%s)에 연결하지 못했습니다: %s" % (self.name, self.url, getattr(error, "reason", error))) from error
-        if "id" not in obj:
-            return {}
-        msgs = []
-        if "event-stream" in ctype:
-            for ln in body.splitlines():
-                if ln.startswith("data:"):
-                    try:
-                        msgs.append(json.loads(ln[5:].strip()))
-                    except ValueError:
-                        pass
-        elif body.strip():
-            try:
-                parsed = json.loads(body)
-                msgs = parsed if isinstance(parsed, list) else [parsed]
-            except ValueError as error:
-                raise RuntimeError("MCP '%s' 응답을 읽지 못했습니다." % self.name) from error
-        for m in msgs:
-            if isinstance(m, dict) and m.get("id") == obj["id"]:
-                if m.get("error"):
-                    raise RuntimeError("MCP '%s' 오류: %s" % (self.name, m["error"].get("message")))
-                return m.get("result") or {}
-        raise RuntimeError("MCP '%s'가 답을 주지 않았습니다." % self.name)
-
-    def _rpc(self, method, params, timeout=90):
-        self.seq += 1
-        return self._post({"jsonrpc": "2.0", "id": self.seq, "method": method, "params": params}, timeout)
-
-    def list_tools(self):
-        with self.lock:
-            if not self.tools:
-                self._rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                         "clientInfo": {"name": "bookoasis-assistant-lib3d", "version": lib3d.VERSION}})
-                self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
-                self.tools = self._rpc("tools/list", {}).get("tools", [])
-            return list(self.tools)
-
-    def call(self, name, args):
-        with self.lock:
-            return _result_text(self._rpc("tools/call", {"name": name, "arguments": args or {}}, timeout=120))
 
 
 # ── 기본 도구 (MCP 없이도 쓰는 것): 지금 시각, 날씨(Open-Meteo, 키 없음), 웹 페이지 읽기 ──
@@ -741,37 +655,17 @@ class BuiltinTools:
         pass
 
 
-# ── 연결 목록: BookOasis(읽기 전용) + 추가 MCP(LIB3D_MCP_SERVERS, 한 줄에 '이름 = 명령 또는 URL') + 기본 도구 ──
+# ── 도구 목록: 서재 도구(코어 DB 읽기 전용) + 기본 도구. 외부 MCP는 붙이지 않는다 (BookOasis 자체 MCP가 있음) ──
 _CLIENTS = {"sig": None, "list": []}
 _CLIENTS_LOCK = threading.Lock()
 
 
-def _extra_servers():
-    out = []
-    for ln in (config.env("LIB3D_MCP_SERVERS") or "").splitlines():
-        ln = ln.strip()
-        if not ln or ln.startswith("#") or "=" not in ln:
-            continue
-        name, target = ln.split("=", 1)
-        name = re.sub(r"[^A-Za-z0-9_-]", "_", name.strip())[:20] or "mcp"
-        out.append((name, target.strip()))
-    return out
-
-
 def _clients():
-    """플러그인판: BookOasis는 DB 직접 도구, 추가 MCP는 http(s) 주소만 (플러그인은 자식 프로세스를 띄울 수 없다)"""
-    sig = (config.env("LIB3D_MCP_SERVERS"), builtin_on())
+    sig = (builtin_on(),)
     with _CLIENTS_LOCK:
         if _CLIENTS["sig"] != sig:
-            for c in _CLIENTS["list"]:
-                c.stop()
             lst = [DbTools()]
-            for name, target in _extra_servers():
-                if target.startswith(("http://", "https://")):
-                    lst.append(HttpMcpClient(name, target))
-                else:
-                    log.warning("플러그인판은 실행 명령 MCP를 쓸 수 없습니다 (http(s) 주소만): %s", name)
-            if sig[1]:
+            if sig[0]:
                 lst.append(BuiltinTools())
             _CLIENTS.update(sig=sig, list=lst)
         return list(_CLIENTS["list"])
@@ -803,7 +697,7 @@ def _tool_table():
     return rows, warns
 
 
-def test_mcp():
+def test_tools():
     rows, warns = _tool_table()
     by = {}
     for shown, t, c, real in rows:

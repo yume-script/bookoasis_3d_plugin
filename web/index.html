@@ -412,14 +412,9 @@
           <p class="sub" id="l3d-ai-budget"></p>
         </section>
         <section class="card" data-sub="도구">
-          <label class="f">BookOasis MCP 실행 명령
-            <input type="text" id="l3d-ai-mcp" placeholder="docker exec -i bookoasis python3 tools/mcp_server.py"></label>
-          <p class="sub">BookOasis가 같은 서버에 직접 설치돼 있으면 <code>python3 /BookOasis경로/tools/mcp_server.py</code>. 읽기 전용 도구만 씁니다.</p>
-          <div class="row"><button type="button" class="l3d-btn" id="l3d-ai-test">MCP 연결 시험</button></div>
+          <p class="sub">AI 직원은 서재 도구(작품 찾기·무작위 작품·보관함 통계, 코어 DB 읽기 전용)를 늘 씁니다. 외부 AI가 BookOasis를 쓰게 하려면 BookOasis 자체 MCP를 쓰세요.</p>
           <label class="c"><input type="checkbox" id="l3d-ai-builtin"> 기본 도구 - 지금 시각·날씨(Open-Meteo)·웹 페이지 읽기</label>
-          <label class="f"><span>추가 MCP 서버 - 한 줄에 <code>이름 = 실행 명령</code> 또는 <code>이름 = https://주소</code></span>
-            <textarea id="l3d-ai-servers" rows="4" placeholder="fetch = uvx mcp-server-fetch&#10;time = uvx mcp-server-time --local-timezone=Asia/Seoul&#10;remote = https://example.com/mcp"></textarea></label>
-          <p class="sub">추가 MCP의 도구는 모든 도구(쓰기 포함)를 그대로 씁니다 - 믿을 수 있는 서버만 넣으세요. 실행 명령은 이 서버에서 실행됩니다.</p>
+          <div class="row"><button type="button" class="l3d-btn" id="l3d-ai-test">도구 확인</button></div>
         </section>
       </div>
       <p class="sub" id="l3d-ai-msg"></p>

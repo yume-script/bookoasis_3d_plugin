@@ -3,6 +3,16 @@
 (function () {
   var host = container.querySelector('.bo3d-host') || container;
   var msg = host.querySelector('.bo3d-loading');
+  // 독서도우미 마스코트도 함께 (홈 위젯을 안 쓰는 사람도 3D 서재 탭을 열면 뜬다, 이미 떠 있으면 그대로)
+  if (!document.getElementById('ym_reading-mate-mascot') && !window.__bo3dDoumiMounting) {
+    window.__bo3dDoumiMounting = fetch('/api/media/context-menu/book/plugins/action', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'general', plugin_id: pluginId, action_id: 'doumi_js', context: {} })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.success && d.js && !document.getElementById('ym_reading-mate-mascot')) new Function('pluginId', 'container', d.js)(pluginId, null);
+    }).catch(function (e) { console.warn('[BO3D] 독서도우미를 띄우지 못했어요:', e); })
+      .finally(function () { window.__bo3dDoumiMounting = null; });
+  }
   function fail(text) { if (msg) { msg.textContent = text; msg.classList.add('error'); } }
   fetch('/api/media/context-menu/book/plugins/action', {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },

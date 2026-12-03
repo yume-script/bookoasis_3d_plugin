@@ -152,7 +152,7 @@ def _get(user, path, q):
         libs = [x for x in _q(q, "libs").split(",") if x and _keys_ok(user, x)]
         return _ok(lib3d_ai.chat(libs))
     if path == "ai/test":
-        return _ok(lib3d_ai.test_mcp())
+        return _ok(lib3d_ai.test_tools())
     if path == "cover":
         raw, why = lib3d.cover(key)
         return _bin(raw, why) if raw is not None else _err(404, why)
