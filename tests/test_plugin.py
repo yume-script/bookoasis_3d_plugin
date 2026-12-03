@@ -137,3 +137,89 @@ def test_layout_defaults_to_basic_library(prov):
     assert fakecore.call(prov, "GET", "data")["json"]["layout"] == "maze"
     fakecore.call(prov, "POST", "settings", body={"layout": "bogus"})
     assert fakecore.call(prov, "GET", "data")["json"]["layout"] == "basic"
+
+
+def test_no_mcp_settings(prov):
+    s = fakecore.call(prov, "GET", "ai/settings")["json"]
+    assert "mcp_command" not in s and "mcp_servers" not in s
+    t = fakecore.call(prov, "GET", "ai/test")["json"]
+    assert [x["name"] for x in t["servers"]] == ["bookoasis", "기본 도구"]
+    from importlib import import_module
+    ai = import_module("plugins.metadata.%s.boa3d.lib3d_ai" % os.path.basename(ROOT))
+    assert not hasattr(ai, "HttpMcpClient") and not hasattr(ai, "McpClient")
+
+
+def test_doumi_vendored_unchanged():
+    """doumi/는 독서도우미 저장소 파일 그대로 (BO3D 연결은 boa3d/doumi_bridge.py에서만)"""
+    import json
+    names = sorted(os.listdir(os.path.join(ROOT, "doumi")))
+    assert "reading_doumi.py" in names and "script.js" in names and "UPSTREAM" in names
+    text = open(os.path.join(ROOT, "doumi", "VERSION"), encoding="utf-8").read()
+    assert json.loads(text if text.strip().startswith("{") else "{" + text + "}")["plugin version"]
+    assert "'/api/media/dashboard/widgets/reading_doumi/data'" in open(os.path.join(ROOT, "doumi", "script.js"), encoding="utf-8").read()
+
+
+def test_doumi_schema_and_home_widget(prov):
+    keys = [x["key"] for x in prov.config_schema]
+    assert "LLM_API_KEY" in keys and "CHARACTER_NAME" in keys
+    assert prov.home_widget and prov.home_widget["sessions"] == "all"
+    assert prov.category_tab["title"] == "3D 서재"
+
+
+def test_doumi_js_points_to_bo3d(prov):
+    res = prov.run_context_menu_action("general", "doumi_js", {})
+    assert res["success"] and res["version"]
+    assert "/api/media/dashboard/widgets/bookoasis_3d_plugin/data" in res["js"]
+    assert "widgets/reading_doumi/data" not in res["js"]
+
+
+def test_doumi_greeting_and_commands(prov):
+    fakecore.REQUEST_ARGS.clear()
+    fakecore.PLUGIN_CONFIG.clear()
+    r = prov.get_dashboard_data("general")
+    assert r["success"] and "LLM_API_KEY" in r["reply"]
+    assert r["items"][0]["widget_type"] == "reading_doumi" and r["items"][0]["bo3d"] is True
+    fakecore.PLUGIN_CONFIG["bookoasis_3d_plugin"] = {"LLM_API_KEY": "x", "CHARACTER_NAME": "북비"}
+    fakecore.REQUEST_ARGS["message"] = "/통계"
+    r = prov.get_dashboard_data("general")
+    assert r["success"] and "2" in r["reply"], r
+    fakecore.REQUEST_ARGS["message"] = "/읽는중 테스트 만화"
+    r = prov.get_dashboard_data("general")
+    assert r["success"], r
+    cfg = fakecore.PLUGIN_CONFIG["bookoasis_3d_plugin"]
+    assert cfg.get("_CHAT_HISTORY")   # 대화 기록이 BO3D 플러그인 설정에 저장됨
+    fakecore.REQUEST_ARGS.clear()
+
+
+def test_bundles_up_to_date():
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import build_bundles
+    for name, text in build_bundles.build().items():
+        assert open(os.path.join(ROOT, name), encoding="utf-8").read() == text, name + " - python3 tools/build_bundles.py"
+
+
+def test_doumi_on_off(prov):
+    fakecore.REQUEST_ARGS.clear()
+    fakecore.PLUGIN_CONFIG.clear()
+    assert prov.config_schema[0]["key"] == "DOUMI_ENABLED"
+    st = prov.run_context_menu_action("general", "doumi", {})
+    assert st["enabled"] is True and st["on"] is True
+    # 사람마다 끄기: 마스코트를 주지 않고, 홈 위젯은 카드만, 다른 사람은 그대로
+    assert prov.run_context_menu_action("general", "doumi", {"on": False})["on"] is False
+    assert prov.run_context_menu_action("general", "doumi_js", {})["success"] is False
+    r = prov.get_dashboard_data("general")
+    assert r["success"] and r["items"][0]["doumi_me"] is False and "reply" not in r
+    fakecore.REQUEST_ARGS["message"] = "/통계"
+    assert prov.get_dashboard_data("general")["success"] is False
+    fakecore.REQUEST_ARGS.clear()
+    fakecore.SESSION.update(username="other")
+    assert prov.run_context_menu_action("general", "doumi_js", {})["success"] is True
+    fakecore.SESSION.update(username="admin")
+    assert prov.run_context_menu_action("general", "doumi", {"on": True})["on"] is True
+    # 관리자가 끄기: 모두 꺼짐
+    fakecore.PLUGIN_CONFIG["bookoasis_3d_plugin"] = {"DOUMI_ENABLED": "0"}
+    assert prov.run_context_menu_action("general", "doumi", {})["enabled"] is False
+    assert prov.run_context_menu_action("general", "doumi_js", {})["success"] is False
+    r = prov.get_dashboard_data("general")
+    assert r["success"] and r["items"][0]["doumi"] is False
+    fakecore.PLUGIN_CONFIG.clear()

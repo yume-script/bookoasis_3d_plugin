@@ -12,6 +12,8 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SESSION = {"username": "admin", "role": "admin"}
+REQUEST_ARGS = {}     # 가짜 flask.request.args (독서도우미 채팅 메시지)
+PLUGIN_CONFIG = {}    # 가짜 플러그인 설정 저장소 {plugin_id: cfg}
 
 
 def _png(color=(200, 50, 50)):
@@ -27,12 +29,20 @@ def _png(color=(200, 50, 50)):
 def install_stubs(gateway=None, covers=None):
     flask = types.ModuleType("flask")
     flask.session = SESSION
+    flask.request = types.SimpleNamespace(args=REQUEST_ARGS)
     sys.modules["flask"] = flask
 
     base = types.ModuleType("plugins.metadata.base")
 
     class BaseMetadataProvider:
         id = "base"
+        config_schema = []
+
+        def get_db_gateway(self, db_type):
+            return gateway(db_type) if gateway else None
+
+        def get_plugin_config(self, db_type, default=None):
+            return dict(PLUGIN_CONFIG.get(self.id) or (default or {}))
 
     base.BaseMetadataProvider = BaseMetadataProvider
     pkgs = {"plugins": types.ModuleType("plugins"), "plugins.metadata": types.ModuleType("plugins.metadata")}
@@ -94,6 +104,9 @@ def setup(tmp=None):
         def fetch_one(self, q, params=()):
             rows = self.fetch_all(q, params)
             return rows[0] if rows else None
+
+        def set_plugin_config(self, plugin_id, cfg):
+            PLUGIN_CONFIG[plugin_id] = dict(cfg)
 
         def execute(self, q, params=()):
             cur = self.conn.execute(q, params)

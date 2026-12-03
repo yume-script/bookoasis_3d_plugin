@@ -3,3 +3,6 @@
 .bo3d-loading { padding: 2rem; text-align: center; opacity: 0.7; }
 .bo3d-loading.error { color: #e57373; opacity: 1; white-space: pre-wrap; }
 .bo3d-host:fullscreen iframe { height: 100vh !important; border-radius: 0; }
+.bo3d-doumi-toggle { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 2; border: 0; border-radius: 999px; padding: 6px 12px;
+  background: rgba(29, 30, 32, 0.8); color: #f5f2ec; font-size: 0.78rem; cursor: pointer; }
+.bo3d-doumi-toggle:hover { background: rgba(40, 42, 46, 0.95); }
