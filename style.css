@@ -1,0 +1,5 @@
+.bo3d-host { position: relative; width: 100%; min-height: 420px; }
+.bo3d-host iframe { display: block; width: 100%; border: 0; border-radius: 12px; background: #141517; }
+.bo3d-loading { padding: 2rem; text-align: center; opacity: 0.7; }
+.bo3d-loading.error { color: #e57373; opacity: 1; white-space: pre-wrap; }
+.bo3d-host:fullscreen iframe { height: 100vh !important; border-radius: 0; }

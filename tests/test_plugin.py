@@ -1,0 +1,139 @@
+# -*- coding: utf-8 -*-
+import ast
+import base64
+import os
+
+import pytest
+
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fakecore  # noqa: E402
+
+ROOT = fakecore.ROOT
+
+
+@pytest.fixture()
+def prov(tmp_path):
+    fakecore.SESSION.clear()
+    fakecore.SESSION.update(username="admin", role="admin")
+    p, _ = fakecore.setup(str(tmp_path))
+    return p
+
+
+def test_no_subprocess_anywhere():
+    """BookOasis는 subprocess·os.system을 쓰는 플러그인을 막는다 (metadata_factory의 AST 검사와 같은 규칙)"""
+    hits = []
+    for root, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d not in ("libs", ".git", "tests")]
+        for n in files:
+            if not n.endswith(".py"):
+                continue
+            path = os.path.join(root, n)
+            tree = ast.parse(open(path, encoding="utf-8").read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import) and any(a.name.split(".")[0] == "subprocess" for a in node.names):
+                    hits.append(path)
+                if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "subprocess":
+                    hits.append(path)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) \
+                        and node.func.value.id == "os" and node.func.attr in ("system", "popen", "spawnl", "spawnv", "execv", "execl", "fork"):
+                    hits.append(path)
+    assert not hits
+
+
+def test_page_has_shim_and_app(prov):
+    res = prov.run_context_menu_action("general", "page", {})
+    html = res["html"]
+    assert res["success"] and html.lower().startswith("<!doctype html>")
+    assert html.index("__BO3D_PID") < html.index("three.min.js")
+    assert "library3d/app.js" not in html and 'src="shell.js"' not in html and 'href="theme.css"' not in html
+    assert "leaveLibrary" in html   # app.js 본문이 들어감
+
+
+def test_data_admin_sees_adult(prov):
+    r = fakecore.call(prov, "GET", "data")
+    assert r["status"] == 200
+    keys = [x["key"] for x in r["json"]["libraries"]]
+    assert "general:1" in keys and "adult:1" in keys
+    assert r["json"]["me"]["role"] == "admin" and r["json"]["brunch_on"] is False
+
+
+def test_viewer_without_adult(prov):
+    fakecore.SESSION.update(username="kim", role="user")
+    r = fakecore.call(prov, "GET", "data")
+    assert [x["key"] for x in r["json"]["libraries"]] == ["general:1"]
+    assert fakecore.call(prov, "GET", "cover", {"k": "adult:1"})["status"] == 403
+    assert fakecore.call(prov, "GET", "agents")["status"] == 403
+    assert fakecore.call(prov, "POST", "settings", body={"libraries": None})["status"] == 403
+    fakecore.SESSION["has_adult_access"] = 1
+    r = fakecore.call(prov, "GET", "data")
+    assert "adult:1" in [x["key"] for x in r["json"]["libraries"]]
+
+
+def test_cover_from_core_covers_dir(prov):
+    r = fakecore.call(prov, "GET", "cover", {"k": "general:1"})
+    assert r["status"] == 200 and r["ctype"] == "image/jpeg"
+    assert base64.b64decode(r["b64"])[:2] == b"\xff\xd8"
+
+
+def test_reader_pages(prov):
+    info = fakecore.call(prov, "GET", "book", {"b": "general:1"})["json"]
+    assert info["kind"] == "images" and info["count"] == 3
+    r = fakecore.call(prov, "GET", "page", {"b": "general:1", "i": "1"})
+    assert r["status"] == 200 and base64.b64decode(r["b64"])[:4] == b"\x89PNG"
+    vols = fakecore.call(prov, "GET", "volumes", {"k": "general:1"})["json"]["volumes"]
+    assert vols and vols[0]["key"] == "general:1"
+    kiosk = fakecore.call(prov, "GET", "kiosk", {"b": "general:1"})["json"]["url"]
+    assert kiosk == "/?kiosk=1&book=1&type=general"
+
+
+def test_pdf_goes_to_bookoasis_viewer(prov):
+    info = fakecore.call(prov, "GET", "book", {"b": "general:2"})["json"]
+    assert info["kind"] == "unsupported"
+
+
+def test_presence_and_chat(prov):
+    r = fakecore.call(prov, "POST", "presence", body={"cid": "abc", "floor": "general", "x": 1, "z": 2})
+    assert r["status"] == 200
+    r = fakecore.call(prov, "POST", "say", body={"cid": "abc", "floor": "general", "text": "안녕하세요"})
+    assert r["status"] == 200
+    fakecore.SESSION.update(username="lee", role="user")
+    r = fakecore.call(prov, "POST", "presence", body={"cid": "zz", "floor": "general", "x": 0, "z": 0})
+    names = [o.get("user") for o in r["json"].get("others", [])]
+    assert "admin" in names
+    assert any("안녕하세요" in str(c.get("text")) for c in r["json"].get("chat", []))
+    assert fakecore.call(prov, "POST", "leave", body={"cid": "zz"})["status"] == 200
+
+
+def test_settings_saved_in_data_dir(prov, tmp_path):
+    r = fakecore.call(prov, "POST", "ai/settings", body={"provider": "openai", "base_url": "https://example.invalid/v1", "model": "m", "ask": True})
+    assert r["status"] == 200, r
+    assert os.path.isfile(os.path.join(str(tmp_path), "data", "settings.json"))
+    assert fakecore.call(prov, "GET", "ai/settings")["json"]["model"] == "m"
+
+
+def test_db_tools(prov):
+    from importlib import import_module
+    ai = import_module("plugins.metadata.%s.boa3d.lib3d_ai" % os.path.basename(ROOT))
+    t = ai.DbTools()
+    text, bad = t.call("search_books", {"query": "테스트"})
+    assert not bad and "테스트 만화" in text
+    text, bad = t.call("search_books", {"query": "성인"})
+    assert not bad and "성인 시리즈" not in text
+    text, bad = t.call("get_library_stats", {})
+    assert not bad and "만화" in text
+    assert fakecore.call(prov, "GET", "ai/test")["json"]["servers"][0]["name"] == "bookoasis"
+
+
+def test_not_yet_features(prov):
+    for p in ("jazz/stations", "brunch/today", "pixiv/list", "ym/sources", "arcade", "media", "pdf"):
+        assert fakecore.call(prov, "GET", p)["status"] == 404
+
+
+def test_layout_defaults_to_basic_library(prov):
+    assert fakecore.call(prov, "GET", "data")["json"]["layout"] == "basic"
+    r = fakecore.call(prov, "POST", "settings", body={"models": "basic", "layout": "maze"})
+    assert r["json"]["layout"] == "maze"
+    assert fakecore.call(prov, "GET", "data")["json"]["layout"] == "maze"
+    fakecore.call(prov, "POST", "settings", body={"layout": "bogus"})
+    assert fakecore.call(prov, "GET", "data")["json"]["layout"] == "basic"
