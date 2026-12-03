@@ -127,3 +127,17 @@ def set_user(username, on):
             json.dump(d, f, ensure_ascii=False, indent=1)
         config.replace_file(tmp, _prefs_path())
     return bool(on)
+
+
+# 독서도우미 안내 문구는 '플러그인 > 독서도우미' 설정을 가리킨다. BO3D에 내장했을 때는 이 플러그인 설정이므로 바꿔 보여 준다.
+SETTINGS_LABEL = "3D 서재 (BO3D) + 독서도우미"
+_SETTING_RE = re.compile(r"(환경설정\s*>\s*플러그인)(\s*>\s*독서도우미)?")
+
+
+def fix_texts(res):
+    if not isinstance(res, dict):
+        return res
+    for k in ("reply", "error"):
+        if isinstance(res.get(k), str):
+            res[k] = _SETTING_RE.sub(r"\1 > " + SETTINGS_LABEL, res[k])
+    return res
