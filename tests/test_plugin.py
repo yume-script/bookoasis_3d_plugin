@@ -223,3 +223,18 @@ def test_doumi_on_off(prov):
     r = prov.get_dashboard_data("general")
     assert r["success"] and r["items"][0]["doumi"] is False
     fakecore.PLUGIN_CONFIG.clear()
+
+
+def test_doumi_works_without_standalone_plugin(prov):
+    """독서도우미 플러그인(plugins/metadata/reading_doumi)을 따로 설치하지 않아도 내장본으로 동작"""
+    fakecore.REQUEST_ARGS.clear()
+    fakecore.PLUGIN_CONFIG.clear()
+    assert not os.path.isdir(os.path.join(os.path.dirname(ROOT), "reading_doumi"))
+    r = prov.get_dashboard_data("general")
+    assert r["success"] and "플러그인 > 3D 서재 (BO3D) + 독서도우미" in r["reply"] and "> 독서도우미에서" not in r["reply"]
+    assert prov.run_context_menu_action("general", "doumi_js", {})["success"]
+    fakecore.REQUEST_ARGS["message"] = "안녕"
+    r = prov.get_dashboard_data("general")
+    assert r["success"] is False and "3D 서재 (BO3D) + 독서도우미" in r["error"]
+    fakecore.REQUEST_ARGS.clear()
+    assert "plugins.metadata.reading_doumi" not in sys.modules

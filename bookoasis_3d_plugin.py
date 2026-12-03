@@ -91,7 +91,7 @@ class Bookoasis3dPluginMetadataProvider(BaseMetadataProvider):
             if asked:
                 return {"success": False, "error": "독서도우미가 꺼져 있습니다."}
             return {"success": True, "items": [card]}
-        res = _bridge().make(self.id).get_dashboard_data(db_type, limit=limit)
+        res = _bridge().fix_texts(_bridge().make(self.id).get_dashboard_data(db_type, limit=limit))
         if isinstance(res, dict) and isinstance(res.get("items"), list):
             for item in res["items"]:
                 if isinstance(item, dict) and item.get("widget_type") == "reading_doumi":
