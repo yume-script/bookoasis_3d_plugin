@@ -25,12 +25,32 @@ var BO3D_DOUMI = (function () {
   }
   // 상태 {enabled: 관리자가 켰는지, on: 이 사람이 켰는지}, on을 주면 바꾼다
   function state(pid, on) { return call(pid, 'doumi', on === undefined ? {} : { on: !!on }); }
-  return { mount: mount, unmount: unmount, open: open, state: state, shown: shown };
+  // 홈 화면에서는 마스코트를 숨긴다: 홈 위젯 카드가 화면에 보이는 동안 숨기고, 다른 메뉴로 가면 다시 보인다
+  var homeCards = [], homeTimer = null;
+  function onHome() {
+    homeCards = homeCards.filter(function (c) { return c.isConnected; });
+    return homeCards.some(function (c) { var r = c.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+  }
+  function guard() {
+    var m = document.getElementById(MASCOT_ID);
+    if (m) {
+      var hide = onHome();
+      if (hide && m.style.display !== 'none') { m.dataset.bo3dHome = '1'; m.style.display = 'none'; }
+      else if (!hide && m.dataset.bo3dHome) { delete m.dataset.bo3dHome; m.style.display = ''; }
+    }
+    if (!homeCards.length && !(m && m.dataset.bo3dHome)) { clearInterval(homeTimer); homeTimer = null; }
+  }
+  function hideOnHome(card) {
+    if (homeCards.indexOf(card) < 0) homeCards.push(card);
+    guard();
+    if (!homeTimer) homeTimer = setInterval(guard, 500);
+  }
+  return { mount: mount, unmount: unmount, open: open, state: state, shown: shown, hideOnHome: hideOnHome };
 })();
 
 // BO3D 홈 위젯 - core가 new Function('pluginId', 'shadowRoot', 'items', 이 파일)로 실행한다.
-// 독서도우미: 관리자가 켜 두었고 이 사람이 끄지 않았으면 마스코트를 화면 전체(body)에 띄운다. [끄기]/[켜기]로 사람마다 고른다.
-// [3D 서재]는 3D 서재 탭으로 간다.
+// 독서도우미: 홈 화면에는 마스코트를 띄우지 않는다 (이미 떠 있으면 홈을 보는 동안 숨김).
+// [대화 열기]는 3D 서재 탭으로 가서 대화창을 연다. [끄기]/[켜기]로 사람마다 고른다. [3D 서재]는 3D 서재 탭으로 간다.
 (function () {
   var card = shadowRoot.querySelector('.bo3d-w');
   if (!card) return;
@@ -44,32 +64,29 @@ var BO3D_DOUMI = (function () {
     toggleBtn.hidden = !enabled;
     toggleBtn.textContent = on ? '독서도우미 끄기' : '독서도우미 켜기';
     $('[data-bo3d-desc]').textContent = !enabled ? '3D 서재로 바로 가기 (독서도우미는 관리자가 꺼 두었어요).'
-      : on ? '책 추천·서재 검색·독서 기록. 오른쪽 아래 캐릭터는 다른 메뉴로 옮겨가도 따라다녀요.'
+      : on ? '책 추천·서재 검색·독서 기록. [대화 열기]를 누르면 3D 서재에서 독서도우미와 대화해요.'
       : '독서도우미를 꺼 두었어요. [독서도우미 켜기]로 언제든 다시 켤 수 있어요.';
   }
-  function show() {
-    statusEl.textContent = '마스코트 준비 중...';
-    return BO3D_DOUMI.mount(pluginId).then(function () { statusEl.textContent = ''; }).catch(function (e) {
-      console.error('[BO3D] 독서도우미를 띄우지 못했어요:', e);
-      statusEl.textContent = '마스코트를 띄우지 못했어요.';
-      throw e;
-    });
+  function go3d() {
+    if (typeof window.selectCategory === 'function') { window.selectCategory('plugin_' + pluginId); return true; }
+    statusEl.textContent = '왼쪽 메뉴의 [3D 서재]를 눌러 주세요.';
+    return false;
   }
   var enabled = info.doumi !== false, on = info.doumi_me !== false;
   draw(enabled, on);
-  if (enabled && on) show().catch(function () {});
+  BO3D_DOUMI.hideOnHome(card);   // 홈에서는 마스코트를 띄우지 않고, 떠 있던 것도 숨긴다
 
-  chatBtn.addEventListener('click', function () { show().then(BO3D_DOUMI.open).catch(function () {}); });
+  chatBtn.addEventListener('click', function () {   // 3D 서재 탭이 마스코트를 띄운 뒤 대화창을 연다
+    window.__bo3dOpenDoumi = true;
+    if (!go3d()) window.__bo3dOpenDoumi = false;
+  });
   toggleBtn.addEventListener('click', function () {
     toggleBtn.disabled = true;
     BO3D_DOUMI.state(pluginId, !on).then(function (d) {
       enabled = !!d.enabled; on = !!d.on; draw(enabled, on);
-      if (enabled && on) return show();
-      BO3D_DOUMI.unmount(); statusEl.textContent = '';
+      if (!(enabled && on)) BO3D_DOUMI.unmount();
+      statusEl.textContent = '';
     }).catch(function (e) { statusEl.textContent = e.message; }).finally(function () { toggleBtn.disabled = false; });
   });
-  $('[data-bo3d-3d]').addEventListener('click', function () {
-    if (typeof window.selectCategory === 'function') window.selectCategory('plugin_' + pluginId);
-    else statusEl.textContent = '왼쪽 메뉴의 [3D 서재]를 눌러 주세요.';
-  });
+  $('[data-bo3d-3d]').addEventListener('click', go3d);
 })();
