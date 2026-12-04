@@ -11,6 +11,37 @@ import fakecore  # noqa: E402
 
 PROV, TMP = fakecore.setup()
 ROOT = fakecore.ROOT
+PORT = int(sys.argv[1] if len(sys.argv) > 1 else 8765)
+
+
+def _demo():
+    """BO3D_FAKE_DEMO=1: 진짜 소리(wav) 오디오북, 다른 플러그인(미니게임·M3U·브런치) 흉내"""
+    import math
+    import struct
+    import types
+    import wave
+    folder = os.path.join(TMP, "wav_book")
+    os.makedirs(folder, exist_ok=True)
+    for n, hz in ((1, 440), (2, 660)):
+        with wave.open(os.path.join(folder, "%02d.wav" % n), "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+            w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / 8000))) for i in range(8000 * 3)))
+    import sqlite3
+    conn = sqlite3.connect(os.path.join(TMP, "audiobook.db"))
+    conn.execute("UPDATE books SET file_path = ? WHERE id = 1", (folder,))
+    conn.commit()
+    plugins = os.environ["BO3D_PLUGINS_DIR"]
+    js = ("window.YmMiniGameHub.register('omok', {}, function (c, hub) { return { init: function () {"
+          " c.querySelector('.omok').textContent = '오목판'; hub.setStatusBadge('PLAYING', 'playing'); } }; });")
+    fakecore.add_sibling(plugins, "ym_mini_game", types.SimpleNamespace(id="ym_mini_game"), {
+        "games/omok/manifest.json": '{"id": "omok", "name": "오목", "icon": "fa-solid fa-circle-dot", "order": 1}',
+        "games/omok/template.html": "<div class='omok'></div>", "games/omok/game.js": js, "games/omok/style.css": ".omok{color:#fc6}"})
+    slots = [{"enabled": True, "name": "데모", "m3u": "http://127.0.0.1:%d/demo.m3u" % PORT, "epg": ""}]
+    fakecore.add_sibling(plugins, "ym_m3u_player", types.SimpleNamespace(id="ym_m3u_player", get_dashboard_data=lambda db, limit=10: {"slots": slots}))
+
+
+if os.environ.get("BO3D_FAKE_DEMO"):
+    _demo()
 
 
 def _read(n):
@@ -67,6 +98,15 @@ class H(BaseHTTPRequestHandler):
             if res.get("success"):
                 res.update(html=_read("dashboard.html"), css=_read("dashboard.css"), js=_read("dashboard.js"))
             return self._send(200 if res.get("success") else 400, json.dumps(res, ensure_ascii=False).encode(), "application/json")
+        if path == "/demo.m3u":
+            return self._send(200, b'#EXTM3U\n#EXTINF:-1 group-title="demo",Demo TV\nhttps://example.invalid/demo.m3u8\n', "audio/x-mpegurl")
+        if path == "/api/media/pdf":   # 코어: 책 파일 하나 (Range 없이 통째로)
+            from urllib.parse import parse_qs
+            q = parse_qs(self.path.partition("?")[2])
+            import sqlite3
+            row = sqlite3.connect(os.path.join(TMP, q["db_type"][0] + ".db")).execute("SELECT file_path FROM books WHERE id = ?", (int(q["book_id"][0]),)).fetchone()
+            if row and os.path.isfile(row[0]):
+                return self._send(200, open(row[0], "rb").read(), "application/pdf" if row[0].endswith(".pdf") else "application/octet-stream")
         if path.startswith("/covers/"):
             p = os.path.join(TMP, "covers", path[8:])
             if os.path.isfile(p):
@@ -82,4 +122,4 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1] if len(sys.argv) > 1 else 8765)), H).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

@@ -39,8 +39,20 @@ var BO3D_DOUMI = (function () {
   var tog = document.createElement('button');
   tog.type = 'button'; tog.className = 'bo3d-doumi-toggle'; tog.hidden = true;
   host.appendChild(tog);
-  var doumiOn = false;
-  function drawTog(enabled, on) { doumiOn = on; tog.hidden = !enabled; tog.textContent = on ? '독서도우미 끄기' : '독서도우미 켜기'; }
+  var doumiOn = false, doumiEnabled = false, frame = null;
+  function tellFrame() {   // 3D 서재 안 독서도우미 인물: 관리자가 켰고 이 사람도 켰을 때만
+    try { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ bo3d: 'doumi', on: doumiEnabled && doumiOn }, '*'); } catch (e) { /* 무시 */ }
+  }
+  function drawTog(enabled, on) {
+    doumiOn = on; doumiEnabled = enabled; tog.hidden = !enabled; tog.textContent = on ? '독서도우미 끄기' : '독서도우미 켜기';
+    tellFrame();
+  }
+  // 서재 안 독서도우미에게 말을 걸면: 마스코트를 띄우고 대화창을 연다
+  window.addEventListener('message', function (e) {
+    if (!frame || e.source !== frame.contentWindow || !e.data || e.data.bo3d !== 'doumi-open') return;
+    if (!(doumiEnabled && doumiOn)) return;
+    BO3D_DOUMI.mount(pluginId).then(function () { BO3D_DOUMI.open(); }).catch(function (err) { console.warn('[BO3D] 독서도우미:', err); });
+  });
   BO3D_DOUMI.state(pluginId).then(function (d) {
     drawTog(!!d.enabled, !!d.on);
     if (d.enabled && d.on) BO3D_DOUMI.mount(pluginId).catch(function (e) { console.warn('[BO3D] 독서도우미를 띄우지 못했어요:', e); });
@@ -58,7 +70,7 @@ var BO3D_DOUMI = (function () {
     body: JSON.stringify({ type: 'general', plugin_id: pluginId, action_id: 'page', context: {} })
   }).then(function (r) { return r.json(); }).then(function (d) {
     if (!d || !d.success || !d.html) { fail('3D 서재를 열지 못했습니다: ' + ((d && d.error) || '응답 없음')); return; }
-    var f = document.createElement('iframe');
+    var f = frame = document.createElement('iframe');
     f.title = '3D 서재';
     f.setAttribute('allow', 'fullscreen; autoplay; clipboard-write');
     f.setAttribute('allowfullscreen', '');
@@ -73,6 +85,6 @@ var BO3D_DOUMI = (function () {
     fit();
     window.addEventListener('resize', fit);
     setTimeout(fit, 300);
-    f.addEventListener('load', function () { try { f.contentWindow.focus(); } catch (e) { /* 무시 */ } });
+    f.addEventListener('load', function () { tellFrame(); try { f.contentWindow.focus(); } catch (e) { /* 무시 */ } });
   }).catch(function (e) { fail('3D 서재를 열지 못했습니다: ' + e.message); });
 })();

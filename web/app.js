@@ -2057,6 +2057,7 @@
     var P0 = PIXIV || {};
     el('l3d-px-on').checked = !!P0.on; el('l3d-px-viewers').checked = !!P0.viewers; el('l3d-px-safe').checked = P0.safe !== false;
     el('l3d-px-limit').value = P0.limit || 24;
+    if (el('l3d-px-need')) el('l3d-px-need').hidden = P0.installed !== false;
     el('l3d-px-cookie').value = ''; el('l3d-px-cookie').placeholder = P0.cookie_set ? '저장됨 - 바꿀 때만 입력' : '없음 (넣어야 그림이 나옵니다)';
     var used = [STREET.gallery, STREET.jazz, STREET.office, STREET.cafe], names = (STREET.signs || []).filter(function (n) { return used.indexOf(n) < 0; });
     if (P0.building && names.indexOf(P0.building) < 0) names.unshift(P0.building);
@@ -2298,6 +2299,7 @@
     });
     var m = JZ.screen.material; if (m.map && m.map !== JZ.scrTex) m.map.dispose(); m.map = tex; m.needsUpdate = true;
   }
+  var JAZZ_DIRECT = false;   // 플러그인판: 방송을 브라우저가 직접 받으므로(다른 출처) 소리 분석(막대) 없이 듣는다
   function jzLoadList() {
     if (JZ.list.length) return Promise.resolve(JZ.list);
     return api('api/lib3d/jazz/stations').then(function (d) { JZ.list = d.stations || []; if (!JZ.st && JZ.list[0]) JZ.st = JZ.list[0].id; return JZ.list; });
@@ -2321,7 +2323,7 @@
       JZ.audio.addEventListener('pause', function () { JZ.playing = false; jzPanel(); drawJazzScreen(); });
       JZ.audio.addEventListener('error', function () { JZ.playing = false; el('l3d-jz-msg').textContent = '방송에 연결하지 못했습니다. 다른 방송국을 골라 보세요.'; jzPanel(); });
     }
-    if (!IS_IOS && !JZ.ctx && (window.AudioContext || window.webkitAudioContext)) {   // 소리 분석(막대)·거리에 따른 소리 크기 (iOS는 기기 볼륨)
+    if (!IS_IOS && !JAZZ_DIRECT && !JZ.ctx && (window.AudioContext || window.webkitAudioContext)) {   // 소리 분석(막대)·거리에 따른 소리 크기 (iOS는 기기 볼륨)
       try {
         JZ.ctx = new (window.AudioContext || window.webkitAudioContext)();
         var src = JZ.ctx.createMediaElementSource(JZ.audio);
@@ -4220,6 +4222,11 @@
     if (elevator) targets.push(elevator);
     targets = targets.concat(brunchHits, seats.map(function (st) { return st.mesh; }));
     var hit = ray.intersectObjects(targets, false)[0];
+    var dd = doumiHit();
+    if (dd !== null && (!hit || dd <= hit.distance)) {
+      if (dd < 16) { closeCard(); openDoumi(); } else flashHelp('조금 더 가까이 가서 독서도우미를 누르세요');
+      return;
+    }
     if (hit && hit.object === elevator && hit.distance < 8) { openFloors(); return; }
     if (hit && hit.object.userData.cinema && hit.distance < 40) { closeCard(); openCinema(true); return; }
     if (hit && hit.object.userData.pixiv && hit.distance < 12) { window.open(hit.object.userData.pixiv, '_blank', 'noopener'); return; }
@@ -4391,7 +4398,7 @@
     if (info.kind === 'pdf') {
       showStage(false);
       R.body.className = 'l3d-r-body pdf'; R.body.innerHTML = '';
-      var f = document.createElement('iframe'); f.src = 'api/lib3d/pdf?b=' + encodeURIComponent(info.key); f.title = info.title;
+      var f = document.createElement('iframe'); f.src = info.src || 'api/lib3d/pdf?b=' + encodeURIComponent(info.key); f.title = info.title;
       R.body.appendChild(f); R.pos.textContent = 'PDF'; return;
     }
     if (info.kind === 'images' && R.scroll) {   // 세로 스크롤 (웹툰)
@@ -5178,6 +5185,9 @@
         floors = makeFloors(libs);
         ARCADE = d.arcade || [];
         if (d.street) STREET = d.street;
+        if (d.plugin) JAZZ_DIRECT = true;
+        if (d.jazz_on === false) STREET = Object.assign({}, STREET, { jazz: '' });   // 재즈 청음실을 끈 경우
+        YM_STREAM = d.ym_stream || '';
         if (d.pixiv) PIXIV = d.pixiv;
         YMPLAYER = d.ymplayer || ''; YM_EMBED = d.ymplayer_embed || 'auto'; YMPROXY = !!d.ymproxy;
         if (YMPLAYER || YMPROXY) floors.push({ key: 'cinema', label: (floors.length + 1) + '층 영화관', libs: [], total: 0, booths: [], cinema: true });
@@ -5348,14 +5358,14 @@
         if (!d.success) return;
         syncRemotes(d.others || []);
         // AI 직원이 없어도(AI 설정 전) 배달은 보인다 - 예전엔 AI 직원이 켜져 있을 때만 배달원·배달 로봇이 나왔다
-        if (STAFF_ON) syncStaff(d.staff); else if (d.staff) syncStaff({ agents: [], deliveries: (d.staff.deliveries || []).filter(function (s) { return s.kind === 'courier'; }) }, true);
+        if (STAFF_ON) syncStaff(withDoumi(d.staff)); else if (d.staff || DOUMI_ON) syncStaff(withDoumi({ agents: [], deliveries: ((d.staff || {}).deliveries || []).filter(function (s) { return s.kind === 'courier'; }) }), true);
         MYKEY = d.me || MYKEY; onlineList = d.online || []; onlineChip();
         (d.chat || []).forEach(function (m) { if (m.id > chatSince) chatLine(m); });
         chatSince = Math.max(chatSince, d.chat_id || 0);
       }).catch(function (e) { console.warn('3D 서재 함께 보기:', e && e.message); })
       .then(function () { presBusy = false; });
   }
-  setInterval(presenceTick, 400);
+  setInterval(function () { syncDoumi(); presenceTick(); }, 400);
   chatIn.addEventListener('keydown', function (e) {
     e.stopPropagation();
     if (e.key !== 'Enter' || e.isComposing) return;
@@ -5752,7 +5762,7 @@
   var MED = { el: null, info: null, track: 0, series: '', title: '', saveAt: 0, video: false };
   var medBox = el('l3d-r-media'), mini = el('l3d-mini');
   function isMedia(info) { return info && (info.kind === 'audio' || info.kind === 'video'); }
-  function mediaSrc(info, i) { return 'api/lib3d/media?b=' + encodeURIComponent(info.key) + '&i=' + i; }
+  function mediaSrc(info, i) { var t = (info.tracks || [])[i]; return t && t.src || 'api/lib3d/media?b=' + encodeURIComponent(info.key) + '&i=' + i; }
   function fmtTime(s) { s = Math.max(0, Math.floor(s || 0)); var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60; return (h ? h + ':' + ('0' + m).slice(-2) : m) + ':' + ('0' + x).slice(-2); }
   function mediaStop() {
     if (MED.el) { MED.el.pause(); MED.el.removeAttribute('src'); try { MED.el.load(); } catch (e) { /* 없어도 됨 */ } if (MED.el.parentNode) MED.el.parentNode.removeChild(MED.el); }
@@ -5999,6 +6009,7 @@
   // ── 영화관: YMPlayer IPTV·텔레그램을 서버 중계로 받아 3D 스크린에 직접 상영 ──
   // 고르기 창(소스 탭 → IPTV 채널 / 텔레그램 영상) → 숨은 <video>로 재생하고 그 화면을 스크린 텍스처로.
   // 엔진은 YMPlayer와 같은 hls.js·mpegts.js (처음 쓸 때 jsdelivr에서 받음). 소리는 고른 사람에게만.
+  var YM_STREAM = '';   // 플러그인판: 코어 /api/webview/hls-proxy?url= (M3U 플레이어 플러그인과 같은 중계, 허용 도메인 설정을 따름)
   var YMPROXY = false, cineScreen = null, cineIdle = null, cine = { video: null, hls: null, ts: null, tex: null, title: '', vod: false, token: 0 };
   var cpBox = el('l3d-cpick'), cpState = { src: null, list: [], tgCh: '', offset: 0, more: false, sources: null, group: '' };
   var IS_SAFARI = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
@@ -6041,7 +6052,7 @@
       cineScreen.material.map = cine.tex; cineScreen.material.needsUpdate = true;
     }
     var go = function () { var p = v.play(); if (p && p.catch) p.catch(function () { if (token === cine.token) cineMsg('▶를 눌러 재생하세요'); }); };
-    var abs = new URL(url, location.href).href;
+    var abs = new URL(url, document.baseURI).href;   // (srcdoc 화면의 location은 about:srcdoc)
     if (kind === 'hls' && !(v.canPlayType('application/vnd.apple.mpegurl') && IS_SAFARI)) {
       loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.8/dist/hls.min.js', function () { return !!window.Hls; }).then(function () {
         if (token !== cine.token) return;
@@ -6159,7 +6170,7 @@
       cpState.list.filter(function (c) { return (!cpState.group || c.group === cpState.group) && (!q || String(c.name).toLowerCase().indexOf(q) >= 0); }).slice(0, 300).forEach(function (c) {
         var on = nowOn(c);
         cpRow(c.logo, c.name, (c.group || '') + (on ? ' · 지금: ' + on : ''), function () {
-          var u = '/api/lib3d/ym/stream?' + new URLSearchParams(Object.assign({ url: c.url }, c.ua ? { ua: c.ua } : {}, c.referer ? { ref: c.referer } : {}));
+          var u = YM_STREAM ? YM_STREAM + encodeURIComponent(c.url) : '/api/lib3d/ym/stream?' + new URLSearchParams(Object.assign({ url: c.url }, c.ua ? { ua: c.ua } : {}, c.referer ? { ref: c.referer } : {}));
           var path = String(c.url).split('?')[0].toLowerCase(), kind = /[?&]output=ts/i.test(c.url) || /\.ts$/.test(path) ? 'ts' : /\.mpd$/.test(path) ? 'dash' : /\.(mp4|m4v|webm|mov|mkv)$/.test(path) ? 'direct' : 'hls';
           cpBox.classList.remove('on'); cinePlay(u, kind, c.name, false);
         });
@@ -6388,7 +6399,12 @@
     arcBox.classList.add('on'); wrap.classList.add('reading'); keys = {};
     el('l3d-arc-t').textContent = '🕹 ' + gm.name;
     var fr = el('l3d-arc-frame');
-    if (fr.dataset.game !== gm.id) { fr.dataset.game = gm.id; fr.setAttribute('src', 'api/lib3d/arcade#' + encodeURIComponent(gm.id)); }
+    if (fr.dataset.game !== gm.id) {   // 플러그인판: 게임 화면 HTML을 받아 srcdoc으로
+      fr.dataset.game = gm.id; fr.removeAttribute('src'); fr.srcdoc = '<p style="color:#ccc;font-family:sans-serif">불러오는 중...</p>';
+      api('api/lib3d/arcade?g=' + encodeURIComponent(gm.id)).then(function (d) {
+        if (fr.dataset.game === gm.id) { fr.srcdoc = d.html || ''; setTimeout(function () { try { fr.focus(); fr.contentWindow.focus(); } catch (e) { /* 무시 */ } }, 300); }
+      }).catch(function (e) { if (fr.dataset.game === gm.id) fr.srcdoc = '<p style="color:#f88;font-family:sans-serif">' + String(e.message).replace(/</g, '&lt;') + '</p>'; });
+    }
     setTimeout(function () { try { fr.focus(); fr.contentWindow.focus(); } catch (e) { /* 무시 */ } }, 400);   // 방향키가 게임으로 가게
     var sel = el('l3d-arc-sel');
     if (!sel.options.length) ARCADE.forEach(function (g) { var o = document.createElement('option'); o.value = g.id; o.textContent = g.name; sel.appendChild(o); });
@@ -6396,19 +6412,48 @@
   }
   function closeArcade() {
     arcBox.classList.remove('on'); wrap.classList.remove('reading');
-    var fr = el('l3d-arc-frame'); fr.removeAttribute('src'); fr.dataset.game = '';   // 닫으면 게임도 끝
+    var fr = el('l3d-arc-frame'); fr.removeAttribute('src'); fr.removeAttribute('srcdoc'); fr.dataset.game = '';   // 닫으면 게임도 끝
   }
   el('l3d-arc-close').addEventListener('click', closeArcade);
-  window.addEventListener('message', function (e) { if (e.origin === location.origin && e.data === 'l3d-arcade-close' && arcBox.classList.contains('on')) closeArcade(); });   // 게임 안에서 Esc
+  window.addEventListener('message', function (e) { if (e.source === el('l3d-arc-frame').contentWindow && e.data === 'l3d-arcade-close' && arcBox.classList.contains('on')) closeArcade(); });   // 게임 안에서 Esc
   el('l3d-arc-sel').addEventListener('change', function () { openArcade(el('l3d-arc-sel').value); });
 
   // ── AI 직원 (사서·도슨트 …): 서버의 상태(가려는 곳·말·가리키는 책)대로 걷고 말하고 가리킨다 + 로비 안내판 ──
   var staffNPC = {}, staffData = [], boardMesh = null, boardSig = '', pointer = null, STAFF_ON = false;
+  // ── 독서도우미 (플러그인판): 1층 로비에 서 있는 인물. 말을 걸면(누르면) BookOasis의 독서도우미 대화창이 열린다.
+  // 켜짐 여부는 바깥 화면(script.js)이 알려 준다 (관리자가 끄거나 이 사람이 끄면 사라짐)
+  var DOUMI_ON = false, DOUMI_NPC = { id: 'bo3d-doumi', name: '독서도우미', job: '말 걸기', kind: 'agent', post: 'doumi', look: 41 };
+  function withDoumi(st) {
+    st = Object.assign({}, st || {}); st.agents = (st.agents || []).slice();
+    if (DOUMI_ON && cur === 0) st.agents.push(DOUMI_NPC);
+    return st;
+  }
+  function syncDoumi() {   // 함께 보기 응답을 기다리지 않고 바로 세우거나 치운다 (모형을 새로 받으면 직원을 모두 다시 세우므로)
+    if (!floorGroup || !layout) return;
+    var p = staffNPC[DOUMI_NPC.id], want = DOUMI_ON && cur === 0;
+    if (want && (!p || p.g.parent !== floorGroup)) { if (p) disposeGroup(p.g); staffNPC[DOUMI_NPC.id] = makeStaff(DOUMI_NPC); }
+    else if (!want && p) { if (p.g.parent) p.g.parent.remove(p.g); disposeGroup(p.g); delete staffNPC[DOUMI_NPC.id]; }
+  }
+  function doumiHit() {   // 광선이 독서도우미에 닿았나 (거리)
+    var p = staffNPC[DOUMI_NPC.id]; if (!p || !p.g.parent) return null;
+    var h = ray.intersectObject(p.g, true)[0];
+    return h ? h.distance : null;
+  }
+  function openDoumi() {
+    try { window.parent.postMessage({ bo3d: 'doumi-open' }, '*'); } catch (e) { /* 무시 */ }
+    flashHelp('독서도우미 대화창을 열었어요');
+  }
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent || !e.data || e.data.bo3d !== 'doumi') return;
+    DOUMI_ON = !!e.data.on;
+    syncDoumi();
+  });
   function placePos(name) {
     var L = layout; if (!L) return null;
     var lx = Math.max(L.w / 2 - 6.5, 8);
     if (name === 'desk') return [L.w / 2 - 5.5, L.front - 6.35, 0];
     if (name === 'lobby') return [-3.5, L.front - 9, 0.4];
+    if (name === 'doumi') return [3.2, L.front - 8.2, -0.5];   // 독서도우미: 로비 오른쪽, 입구를 보고
     if (name === 'entrance') return [1.6, L.front - 2.4, Math.PI];
     if (name === 'lounge') return [-lx + 2.4, L.front - 11.2, 0.6];
     if (name === 'elevator') return [-L.w / 2 + 2.2, L.front - 3, -Math.PI / 2];
@@ -6450,6 +6495,10 @@
     p.g.position.set(home[0], 0, home[1]); p.g.rotation.y = home[2];
     p.tx = home[0]; p.tz = home[1]; p.face = home[2];
     floorGroup.add(p.g); dimEnv(p.g);
+    if (s.id === DOUMI_NPC.id) {   // 누르기 쉬운 투명 원기둥 (움직이는 모형은 광선이 발·다리에 잘 안 맞는다)
+      var hb = new T.Mesh(new T.CylinderGeometry(0.5, 0.5, 1.95, 12), new T.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+      hb.position.y = 0.98; hb.userData.noShadow = true; p.g.add(hb);
+    }
     if (p.mixer && !robo) setLook(p, 'calm');
     if (s.kind === 'courier') {   // 두 손으로 든 택배 상자 (로봇은 키가 작아 가슴 높이를 낮춘다)
       var bx = new T.Group(), cb = new T.Mesh(unitBox, new T.MeshStandardMaterial({ color: 0xb8865a, roughness: 0.9 }));
@@ -6461,7 +6510,7 @@
   }
   function setStaffTag(p, s, msg) {   // 직원은 청록, AI 손님은 호박색 이름표
     if (p.tag) { p.g.remove(p.tag); p.tag.material.map.dispose(); p.tag.material.dispose(); }
-    p.tag = nameTag(s.job ? s.name + ' · ' + s.job : s.name, msg, s.kind === 'guest' ? '#ffcf7a' : s.kind === 'courier' ? '#ff9f6b' : s.kind === 'discord' ? '#a5b4ff' : s.post === 'office' ? '#ffd166' : (s.post === 'gallery' || s.post === 'jazz') ? '#9fd3ff' : '#7ee0c3');
+    p.tag = nameTag(s.job ? s.name + ' · ' + s.job : s.name, msg, s.kind === 'guest' ? '#ffcf7a' : s.kind === 'courier' ? '#ff9f6b' : s.kind === 'discord' ? '#a5b4ff' : s.post === 'doumi' ? '#ffb3d1' : s.post === 'office' ? '#ffd166' : (s.post === 'gallery' || s.post === 'jazz') ? '#9fd3ff' : '#7ee0c3');
     p.tag.position.y = 2.15 + (msg ? 0.2 : 0); p.g.add(p.tag);
   }
   function syncStaff(d, deliveriesOnly) {

@@ -14,6 +14,21 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SESSION = {"username": "admin", "role": "admin"}
 REQUEST_ARGS = {}     # 가짜 flask.request.args (독서도우미 채팅 메시지)
 PLUGIN_CONFIG = {}    # 가짜 플러그인 설정 저장소 {plugin_id: cfg}
+SIBLINGS = {}         # 가짜 다른 플러그인 {plugin_id: 제공자 인스턴스} (services.metadata_factory가 돌려줌)
+
+
+def add_sibling(plugins_dir, pid, instance, files=None):
+    """다른 플러그인 하나를 '설치'한다: plugins_dir/<pid>/<pid>.py + files, 제공자는 instance"""
+    folder = os.path.join(plugins_dir, pid)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, pid + ".py"), "w", encoding="utf-8") as f:
+        f.write("# fake\n")
+    for rel, text in (files or {}).items():
+        path = os.path.join(folder, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    SIBLINGS[pid] = instance
 
 
 def _png(color=(200, 50, 50)):
@@ -57,7 +72,18 @@ def install_stubs(gateway=None, covers=None):
     gwmod.PluginDatabaseGateway = gateway
     cov = types.ModuleType("services.cover_storage_service")
     cov.get_covers_dir = lambda: covers or tempfile.gettempdir()
-    sys.modules.update({"services": services, "services.plugin_db_gateway": gwmod, "services.cover_storage_service": cov})
+    fac = types.ModuleType("services.metadata_factory")
+
+    class MetadataFactory:
+        @classmethod
+        def get_provider_by_id(cls, pid):
+            if pid not in SIBLINGS:
+                raise ValueError("'%s' 메타데이터 플러그인을 찾을 수 없습니다." % pid)
+            return SIBLINGS[pid]
+
+    fac.MetadataFactory = MetadataFactory
+    sys.modules.update({"services": services, "services.plugin_db_gateway": gwmod, "services.cover_storage_service": cov,
+                        "services.metadata_factory": fac})
 
 
 def setup(tmp=None):
@@ -65,6 +91,9 @@ def setup(tmp=None):
     covers = os.path.join(tmp, "covers")
     os.makedirs(covers, exist_ok=True)
     os.environ["BO3D_DATA_DIR"] = os.path.join(tmp, "data")
+    os.environ["BO3D_PLUGINS_DIR"] = os.path.join(tmp, "plugins")   # 다른 플러그인은 add_sibling으로만
+    os.makedirs(os.environ["BO3D_PLUGINS_DIR"], exist_ok=True)
+    SIBLINGS.clear()
 
     dbs = {}
     for t in ("general", "adult", "audiobook", "video"):
@@ -88,6 +117,25 @@ def setup(tmp=None):
     g.commit()
     with open(os.path.join(covers, "c1.png"), "wb") as f:
         f.write(_png())
+    with open(os.path.join(tmp, "x.pdf"), "wb") as f:
+        f.write(b"%PDF-1.4\n%fake\n")
+    # 오디오북: 폴더 안 트랙 둘 (조각 받기) / 영상: 파일 하나 (코어 주소)
+    abook = os.path.join(tmp, "audio_book")
+    os.makedirs(abook, exist_ok=True)
+    for i in range(2):
+        with open(os.path.join(abook, "%02d.mp3" % (i + 1)), "wb") as f:
+            f.write(bytes([i]) * (5 * 1024 * 1024 + 10))
+    au = dbs["audiobook"]
+    au.execute("INSERT INTO libraries VALUES (1, '오디오북')")
+    au.execute("INSERT INTO books VALUES (1, 1, '들을 책', '들을 책', '', ?, 'mp3', '', '', '', 0)", (abook,))
+    au.commit()
+    vfile = os.path.join(tmp, "movie.mp4")
+    with open(vfile, "wb") as f:
+        f.write(b"\x00" * 100)
+    vd = dbs["video"]
+    vd.execute("INSERT INTO libraries VALUES (1, '영상')")
+    vd.execute("INSERT INTO books VALUES (1, 1, '영화', '영화', '', ?, 'mp4', '', '', '', 0)", (vfile,))
+    vd.commit()
     a = dbs["adult"]
     a.execute("INSERT INTO libraries VALUES (1, '성인')")
     a.execute("INSERT INTO books VALUES (1, 1, '성인 책', '성인 시리즈', '', ?, 'zip', '', '', '', 0)", (comic,))
