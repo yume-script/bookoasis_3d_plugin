@@ -118,6 +118,67 @@
     if (this instanceof HTMLImageElement && String(name).toLowerCase() === 'src' && apiPart(String(value))) { setImg(this, String(value)); return; }
     return origSetAttr.call(this, name, value);
   };
+  // ── 소리·영상: <audio>/<video>.src = 'api/lib3d/…' ──
+  // 서버가 {url}을 주면 그 주소로 (재즈 방송), 조각({size, o, n, b64})을 주면 끝까지 받아 blob: 주소로 (폴더 안 트랙)
+  var MEDIA_MAX = 700 * 1024 * 1024;
+  var mdesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+  function mediaFail(el, msg) {
+    console.warn('[BO3D]', msg);
+    mdesc.set.call(el, 'data:,');   // error 이벤트가 나게
+  }
+  function playLater(el) {
+    if (!el.__bo3dPlay) return;
+    el.__bo3dPlay = false;
+    var p = origPlay.call(el); if (p && p.catch) p.catch(function () {});
+  }
+  function setMedia(el, v) {
+    var part = apiPart(v);
+    if (el.__bo3dBlob) { URL.revokeObjectURL(el.__bo3dBlob); el.__bo3dBlob = null; }
+    if (!part) { el.__bo3d = null; mdesc.set.call(el, v); return; }
+    var token = el.__bo3d = String(v) + '#' + Date.now() + Math.random();
+    origRemove.call(el, 'src'); try { el.load(); } catch (e) { /* 무시 */ }   // 앞 트랙이 계속 나오지 않게
+    var parts = [], ctype = '';
+    function step(o) {
+      var q = Object.assign({}, part.query, { o: String(o) });
+      return rpc({ method: 'GET', path: part.path, query: q, body: {} }).then(function (r) {
+        if (el.__bo3d !== token) return;
+        var j = r.json || {};
+        if (j.url) { mdesc.set.call(el, j.url); playLater(el); return; }
+        if (j.b64 == null) { mediaFail(el, j.error || '재생할 파일을 받지 못했습니다'); return; }
+        if (j.size > MEDIA_MAX) { mediaFail(el, '파일이 너무 커서 서재 안에서 재생할 수 없습니다 - [BookOasis 뷰어]로 보세요'); return; }
+        ctype = j.ctype || ctype;
+        parts.push(b64Blob(j.b64, ctype));
+        el.dispatchEvent(new CustomEvent('bo3d-progress', { detail: { got: j.o + j.n, size: j.size } }));
+        if (j.n > 0 && j.o + j.n < j.size) return step(j.o + j.n);
+        var u = URL.createObjectURL(new Blob(parts, { type: ctype || 'application/octet-stream' }));
+        parts = [];
+        el.__bo3dBlob = u;
+        mdesc.set.call(el, u);
+        playLater(el);
+      });
+    }
+    step(0).catch(function (e) { if (el.__bo3d === token) mediaFail(el, e && e.message || '받기 실패'); });
+  }
+  Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+    configurable: true, enumerable: mdesc.enumerable,
+    get: function () { return mdesc.get.call(this); },
+    set: function (v) { setMedia(this, v); }
+  });
+  // 받는 동안 부른 play()는 다 받은 뒤에 (그 전에는 src가 비어 있어 실패한다)
+  var origPlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    if (this.__bo3d && !mdesc.get.call(this)) { this.__bo3dPlay = true; return Promise.resolve(); }
+    return origPlay.call(this);
+  };
+  var origRemove = Element.prototype.removeAttribute;
+  Element.prototype.removeAttribute = function (name) {
+    if (this instanceof HTMLMediaElement && String(name).toLowerCase() === 'src') {
+      this.__bo3d = null; this.__bo3dPlay = false;
+      if (this.__bo3dBlob) { URL.revokeObjectURL(this.__bo3dBlob); this.__bo3dBlob = null; }
+    }
+    return origRemove.call(this, name);
+  };
+
   // innerHTML로 들어온 그림 (epub 본문)
   function scan(node) {
     if (!node || node.nodeType !== 1) return;

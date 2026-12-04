@@ -804,6 +804,12 @@ def book_info(bkey):
             "kiosk": "%s/?kiosk=1&book=%s&type=%s" % (public_url(), row["id"], quote(db_type))}
 
 
+def file_path(bkey):
+    """책 파일(또는 폴더)의 경로"""
+    _db, row = _book(bkey)
+    return str(row.get("file_path") or "")
+
+
 def kiosk_url(bkey):
     """BookOasis 뷰어(키오스크) 주소 - 파일은 열지 않는다 (이 서버에서 파일이 안 보여도 BookOasis에서는 읽을 수 있게)"""
     db_type, row = _book(bkey)

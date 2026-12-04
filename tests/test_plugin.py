@@ -87,9 +87,39 @@ def test_reader_pages(prov):
     assert kiosk == "/?kiosk=1&book=1&type=general"
 
 
-def test_pdf_goes_to_bookoasis_viewer(prov):
+def test_pdf_reads_in_library_via_core(prov):
     info = fakecore.call(prov, "GET", "book", {"b": "general:2"})["json"]
-    assert info["kind"] == "unsupported"
+    assert info["kind"] == "pdf" and info["src"] == "/api/media/pdf?db_type=general&book_id=2"
+    assert fakecore.call(prov, "GET", "pdf", {"b": "general:2"})["json"]["url"] == info["src"]
+
+
+def test_single_file_video_uses_core_stream(prov):
+    info = fakecore.call(prov, "GET", "book", {"b": "video:1"})["json"]
+    assert info["kind"] == "video" and info["count"] == 1
+    assert info["tracks"][0]["src"] == "/api/media/pdf?db_type=video&book_id=1"
+
+
+def test_folder_audiobook_tracks_come_in_chunks(prov):
+    info = fakecore.call(prov, "GET", "book", {"b": "audiobook:1"})["json"]
+    assert info["kind"] == "audio" and info["count"] == 2
+    assert info["tracks"][1]["src"] == "api/lib3d/media?b=audiobook%3A1&i=1"
+    got, o = b"", 0
+    while True:
+        j = fakecore.call(prov, "GET", "media", {"b": "audiobook:1", "i": "1", "o": str(o)})["json"]
+        assert j["ctype"] == "audio/mpeg"
+        got += base64.b64decode(j["b64"])
+        o = j["o"] + j["n"]
+        if o >= j["size"] or not j["n"]:
+            break
+    assert got == bytes([1]) * (5 * 1024 * 1024 + 10)
+
+
+def test_media_respects_session_access(prov):
+    fakecore.SESSION.clear()
+    fakecore.SESSION.update(username="lee", role="user")
+    assert fakecore.call(prov, "GET", "media", {"b": "audiobook:1", "i": "0"})["status"] == 403
+    fakecore.SESSION.update(has_audiobook_access=1)
+    assert fakecore.call(prov, "GET", "media", {"b": "audiobook:1", "i": "0"})["status"] == 200
 
 
 def test_presence_and_chat(prov):
@@ -125,9 +155,108 @@ def test_db_tools(prov):
     assert fakecore.call(prov, "GET", "ai/test")["json"]["servers"][0]["name"] == "bookoasis"
 
 
-def test_not_yet_features(prov):
-    for p in ("jazz/stations", "brunch/today", "pixiv/list", "ym/sources", "arcade", "media", "pdf"):
-        assert fakecore.call(prov, "GET", p)["status"] == 404
+def test_buildings_absent_without_plugins(prov):
+    d = fakecore.call(prov, "GET", "data")["json"]
+    assert d["buildings"] == {"brunch": False, "pixiv": False, "arcade": False, "cinema": False, "jazz": True}
+    assert d["brunch_on"] is False and d["arcade"] == [] and d["ymproxy"] is False and d["pixiv"]["enabled"] is False
+    for p in ("brunch/today", "pixiv/list", "ym/sources", "arcade"):
+        assert fakecore.call(prov, "GET", p)["status"] == 404, p
+    assert fakecore.call(prov, "POST", "brunch/tts", body={"voice": "x", "text": "y"})["status"] == 404
+
+
+def test_jazz_is_built_in(prov):
+    st = fakecore.call(prov, "GET", "jazz/stations")["json"]["stations"]
+    assert st and "url" not in st[0]
+    r = fakecore.call(prov, "GET", "jazz/stream", {"s": st[0]["id"]})["json"]
+    assert r["url"].startswith("https://")
+
+
+def _brunch_module():
+    import types
+    m = types.ModuleType("fake_ym_brunch")
+    m.fetch_list = lambda day, sort, next_url=None: {"items": [{"title": "회차", "book_title": "책", "author": "작가", "is_new": True}], "next": None}
+    m.fetch_article = lambda u, n: {"title": "글 %s/%s" % (u, n), "html": "<p>본문</p>"}
+    m.tts_voices = lambda: {"available": True, "voices": [{"id": "ko-KR-SunHiNeural"}]}
+    m.tts_audio = lambda voice, text: b"ID3fake"
+    return m
+
+
+def test_buildings_follow_installed_plugins(prov, tmp_path):
+    import sys
+    import types
+    plugins = os.environ["BO3D_PLUGINS_DIR"]
+    # 브런치: 그 플러그인 모듈의 함수를 그대로
+    bm = _brunch_module()
+    sys.modules[bm.__name__] = bm
+    Brunch = type("BrunchSerialProvider", (), {"__module__": bm.__name__, "id": "ym_brunch"})
+    fakecore.add_sibling(plugins, "ym_brunch", Brunch())
+    # 오락실: games/ 폴더
+    game_js = "window.YmMiniGameHub.register('omok', {}, function (c, hub) { return { init: function () { hub.setStatusBadge('PLAYING', 'playing'); } }; });"
+    fakecore.add_sibling(plugins, "ym_mini_game", types.SimpleNamespace(id="ym_mini_game"), {
+        "games/omok/manifest.json": '{"id": "omok", "name": "⚫ 오목 (Omok)", "icon": "fa-solid fa-circle-dot", "order": 4}',
+        "games/omok/template.html": "<div class='omok'></div>", "games/omok/game.js": game_js, "games/omok/style.css": ".omok{color:red}"})
+    # 영화관: M3U 소스
+    m3u = tmp_path / "list.m3u"
+    m3u.write_text('#EXTM3U\n#EXTINF:-1 tvg-id="kbs" tvg-logo="https://l/k.png" group-title="지상파",KBS1\n'
+                   '#EXTVLCOPT:http-user-agent=UA1\nhttps://example.invalid/kbs.m3u8\n# 주석\nhttps://example.invalid/bare.ts\n', encoding="utf-8")
+    slots = [{"enabled": True, "name": "개인", "m3u": m3u.as_uri(), "epg": ""}, {"enabled": False, "name": "꺼짐", "m3u": "https://x", "epg": ""}]
+    fakecore.add_sibling(plugins, "ym_m3u_player", types.SimpleNamespace(id="ym_m3u_player", get_dashboard_data=lambda db, limit=10: {"success": True, "slots": slots}))
+    from importlib import import_module
+    import_module("plugins.metadata.%s.boa3d.buildings" % os.path.basename(ROOT)).forget()
+
+    d = fakecore.call(prov, "GET", "data")["json"]
+    assert d["buildings"]["brunch"] and d["buildings"]["arcade"] and d["buildings"]["cinema"] and not d["buildings"]["pixiv"]
+    assert d["brunch_on"] and d["ymproxy"] and d["ym_stream"] == "/api/webview/hls-proxy?url="
+    assert d["arcade"] == [{"id": "omok", "name": "오목 (Omok)", "icon": "fa-solid fa-circle-dot"}]
+
+    today = fakecore.call(prov, "GET", "brunch/today")["json"]
+    assert today["fresh"] == 1 and today["items"][0]["title"] == "회차"
+    assert fakecore.call(prov, "GET", "brunch/article", {"u": "a", "n": "3"})["json"]["title"] == "글 a/3"
+    tts = fakecore.call(prov, "POST", "brunch/tts", body={"voice": "v", "text": "t"})
+    assert tts["ctype"] == "audio/mpeg" and base64.b64decode(tts["b64"]) == b"ID3fake"
+
+    page = fakecore.call(prov, "GET", "arcade", {"g": "omok"})["json"]["html"]
+    assert "YmMiniGameHub" in page and ".omok{color:red}" in page and "l3d-arcade-close" in page
+
+    # file:// 소스는 http(s)가 아니라 막힌다 - 파싱은 따로 확인
+    assert fakecore.call(prov, "GET", "ym/sources")["json"]["sources"] == [{"type": "iptv", "id": "1", "name": "개인", "has_epg": False}]
+    assert fakecore.call(prov, "GET", "ym/iptv/1/channels")["status"] == 404
+    assert fakecore.call(prov, "GET", "ym/iptv/2/channels")["status"] == 404
+    bmod = import_module("plugins.metadata.%s.boa3d.buildings" % os.path.basename(ROOT))
+    ch = bmod.parse_m3u(m3u.read_text(encoding="utf-8"))
+    assert ch[0] == {"name": "KBS1", "group": "지상파", "logo": "https://l/k.png", "tvg_id": "kbs", "ua": "UA1", "referer": "",
+                     "url": "https://example.invalid/kbs.m3u8"}
+    assert ch[1]["url"] == "https://example.invalid/bare.ts" and len(ch) == 2
+
+    # 플러그인을 끄면 (PLUGIN_ENABLED_<id> = '0') 건물도 없어진다
+    repo = types.ModuleType("repositories.metadata_repository")
+    repo.MetadataRepository = types.SimpleNamespace(get_setting_value=lambda db, key: "0" if key == "PLUGIN_ENABLED_ym_brunch" else "1")
+    sys.modules["repositories"] = types.ModuleType("repositories")
+    sys.modules["repositories.metadata_repository"] = repo
+    try:
+        bmod.forget()
+        d = fakecore.call(prov, "GET", "data")["json"]
+        assert not d["brunch_on"] and d["buildings"]["arcade"]
+    finally:
+        del sys.modules["repositories.metadata_repository"], sys.modules["repositories"]
+        bmod.forget()
+
+
+def test_pixiv_uses_ranking_plugin_cookie(prov):
+    import types
+    from importlib import import_module
+    px = import_module("plugins.metadata.%s.boa3d.lib3d_pixiv" % os.path.basename(ROOT))
+    r = fakecore.call(prov, "POST", "settings", body={"pixiv": {"enabled": True, "building": "STUDIO"}})
+    assert r["status"] == 200 and r["json"]["pixiv"]["installed"] is False and r["json"]["pixiv"]["enabled"] is False
+    assert px.cookie() == ""
+    fakecore.add_sibling(os.environ["BO3D_PLUGINS_DIR"], "pixiv_ranking", types.SimpleNamespace(id="pixiv_ranking", get_plugin_config=lambda db, default=None: {"PHPSESSID": "123_abcdefgh"}))
+    import_module("plugins.metadata.%s.boa3d.buildings" % os.path.basename(ROOT)).forget()
+    assert px.cookie() == "123_abcdefgh"
+    d = fakecore.call(prov, "GET", "data")["json"]
+    assert d["pixiv"]["enabled"] is True and d["pixiv"]["cookie_set"] is True
+    fakecore.SESSION.clear()
+    fakecore.SESSION.update(username="lee", role="user")
+    assert fakecore.call(prov, "GET", "data")["json"]["pixiv"]["enabled"] is False   # 관람자에게는 (보이기 끔)
 
 
 def test_layout_defaults_to_basic_library(prov):
