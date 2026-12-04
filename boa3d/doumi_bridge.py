@@ -30,12 +30,61 @@ def provider_class():
     return _module().YM_ReadingDoumiMetadataProvider
 
 
+LLM_KEYS = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL")
+FILLED = "_BO3D_LLM_FILLED"   # 3D 서재 AI 설정에서 채운 키 (저장할 때 빼서 독서도우미 설정에 남지 않게)
+SHARE_NOTE = " - 비워 두면 3D 서재 [설정 > AI 설정]의 연결(주소·키·모델)을 함께 씁니다"
+
+
 def config_schema():
-    """BO3D 플러그인 설정 화면에 보일 항목 = 독서도우미 설정 항목"""
+    """BO3D 플러그인 설정 화면에 보일 항목 = 독서도우미 설정 항목 (LLM 항목은 비워도 됨: 3D 서재 AI 설정을 씀)"""
     try:
-        return copy.deepcopy(list(provider_class().config_schema))
+        schema = copy.deepcopy(list(provider_class().config_schema))
     except Exception:  # noqa: BLE001 - 독서도우미를 못 읽어도 3D 서재는 뜨게
         return []
+    for f in schema:
+        if isinstance(f, dict) and f.get("key") in LLM_KEYS:
+            f["required"] = False
+            if f["key"] == "LLM_API_KEY":
+                f["label"] = str(f.get("label") or "LLM API Key") + SHARE_NOTE
+    return schema
+
+
+def shared_llm():
+    """3D 서재 AI 설정의 연결 {LLM_API_KEY, LLM_BASE_URL, LLM_MODEL} - OpenAI 호환으로 주소·모델이 있을 때만, 아니면 None"""
+    from . import lib3d_ai
+    if lib3d_ai.provider() != "openai":
+        return None
+    base, model = config.env("LIB3D_AI_BASE_URL").rstrip("/"), lib3d_ai.model()
+    if not base or not model:
+        return None
+    # 키 없이 쓰는 로컬 게이트웨이(LiteLLM·Ollama 등)도 있으니 비어 있으면 아무 값이나 (독서도우미는 키가 있어야 부른다)
+    return {"LLM_API_KEY": config.env("LIB3D_AI_API_KEY") or "no-key", "LLM_BASE_URL": base, "LLM_MODEL": model}
+
+
+def with_shared_llm(cfg):
+    """독서도우미 자체 LLM 키가 비어 있으면 3D 서재 AI 설정의 연결을 쓴다 (독서도우미 키를 넣으면 그쪽 설정을 그대로)"""
+    cfg = dict(cfg or {})
+    cfg.pop(FILLED, None)
+    if str(cfg.get("LLM_API_KEY") or "").strip():
+        return cfg
+    try:
+        shared = shared_llm()
+    except Exception:  # noqa: BLE001
+        shared = None
+    if shared:
+        cfg.update(shared)
+        cfg[FILLED] = list(shared)
+    return cfg
+
+
+def without_shared_llm(cfg):
+    """저장 전: 3D 서재에서 빌려 온 LLM 값은 빼고 원래대로 (비어 있던 칸은 비운 채로)"""
+    if not isinstance(cfg, dict) or FILLED not in cfg:
+        return cfg
+    cfg = dict(cfg)
+    for k in cfg.pop(FILLED) or []:
+        cfg.pop(k, None)
+    return cfg
 
 
 def version():
@@ -55,7 +104,11 @@ def make(plugin_id):
     class Doumi(base):
         id = plugin_id
 
+        def get_plugin_config(self, db_type, default=None):   # LLM 칸이 비어 있으면 3D 서재 AI 설정으로
+            return with_shared_llm(super().get_plugin_config(db_type, default=default))
+
         def set_plugin_config(self, db_type, cfg):   # 코어 기반 클래스에 없을 때를 위해 (대화 기록·독서 상태 저장)
+            cfg = without_shared_llm(cfg)
             parent = getattr(super(), "set_plugin_config", None)
             if parent:
                 return parent(db_type, cfg)
@@ -140,4 +193,6 @@ def fix_texts(res):
     for k in ("reply", "error"):
         if isinstance(res.get(k), str):
             res[k] = _SETTING_RE.sub(r"\1 > " + SETTINGS_LABEL, res[k])
+            if "LLM_API_KEY가 설정되지" in res[k]:
+                res[k] += " (또는 3D 서재 [설정 > AI 설정]에서 OpenAI 호환 연결을 저장하면 독서도우미도 함께 씁니다.)"
     return res

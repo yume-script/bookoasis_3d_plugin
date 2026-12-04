@@ -367,3 +367,37 @@ def test_doumi_works_without_standalone_plugin(prov):
     assert r["success"] is False and "3D 서재 (BO3D) + 독서도우미" in r["error"]
     fakecore.REQUEST_ARGS.clear()
     assert "plugins.metadata.reading_doumi" not in sys.modules
+
+
+def test_doumi_shares_bo3d_ai_connection(prov):
+    """독서도우미 LLM 칸이 비어 있으면 3D 서재 [AI 설정]의 연결(주소·키·모델)을 쓰고, 독서도우미 설정에는 저장하지 않는다"""
+    from importlib import import_module
+    bridge = import_module("plugins.metadata.%s.boa3d.doumi_bridge" % os.path.basename(ROOT))
+    fakecore.REQUEST_ARGS.clear()
+    fakecore.PLUGIN_CONFIG.clear()
+    r = fakecore.call(prov, "POST", "ai/settings", body={"provider": "openai", "base_url": "http://192.168.0.26:4000/v1",
+                                                        "model": "gemini-free3_1", "api_key": "sk-local"})
+    assert r["status"] == 200, r
+    d = bridge.make(prov.id)
+    cfg = d.get_plugin_config("general", default={})
+    assert cfg["LLM_BASE_URL"] == "http://192.168.0.26:4000/v1" and cfg["LLM_MODEL"] == "gemini-free3_1" and cfg["LLM_API_KEY"] == "sk-local"
+    g = prov.get_dashboard_data("general")
+    assert g["success"] and "LLM_API_KEY" not in g["reply"]   # 키 안내 대신 보통 인사
+    fakecore.REQUEST_ARGS["message"] = "/통계"
+    assert prov.get_dashboard_data("general")["success"]
+    saved = fakecore.PLUGIN_CONFIG["bookoasis_3d_plugin"]
+    assert saved.get("_CHAT_HISTORY") and not any(k in saved for k in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", bridge.FILLED))
+    # 독서도우미 자체 키를 넣으면 그쪽 설정을 그대로
+    fakecore.PLUGIN_CONFIG["bookoasis_3d_plugin"] = {"LLM_API_KEY": "own", "LLM_BASE_URL": "https://api.openai.com/v1", "LLM_MODEL": "m"}
+    cfg = d.get_plugin_config("general", default={})
+    assert cfg["LLM_API_KEY"] == "own" and cfg["LLM_BASE_URL"] == "https://api.openai.com/v1" and bridge.FILLED not in cfg
+    # 키 없는 로컬 게이트웨이도
+    fakecore.PLUGIN_CONFIG.clear()
+    fakecore.call(prov, "POST", "ai/settings", body={"clear_key": True})
+    assert d.get_plugin_config("general", default={})["LLM_API_KEY"] == "no-key"
+    # anthropic이면 빌려 오지 않는다 (독서도우미는 OpenAI 호환만)
+    fakecore.call(prov, "POST", "ai/settings", body={"provider": "anthropic"})
+    assert not d.get_plugin_config("general", default={}).get("LLM_API_KEY")
+    fakecore.REQUEST_ARGS.clear()
+    schema = {f["key"]: f for f in prov.config_schema}
+    assert schema["LLM_API_KEY"]["required"] is False and "3D 서재" in schema["LLM_API_KEY"]["label"]
