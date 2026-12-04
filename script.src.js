@@ -25,7 +25,9 @@
   });
   BO3D_DOUMI.state(pluginId).then(function (d) {
     drawTog(!!d.enabled, !!d.on);
-    if (d.enabled && d.on) BO3D_DOUMI.mount(pluginId).catch(function (e) { console.warn('[BO3D] 독서도우미를 띄우지 못했어요:', e); });
+    if (d.enabled && d.on) BO3D_DOUMI.mount(pluginId).then(function () {
+      if (window.__bo3dOpenDoumi) { window.__bo3dOpenDoumi = false; BO3D_DOUMI.open(); }   // 홈 위젯 [대화 열기]로 왔으면
+    }).catch(function (e) { console.warn('[BO3D] 독서도우미를 띄우지 못했어요:', e); });
   }).catch(function () {});
   tog.addEventListener('click', function () {
     tog.disabled = true;

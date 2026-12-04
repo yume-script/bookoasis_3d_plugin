@@ -24,5 +24,25 @@ var BO3D_DOUMI = (function () {
   }
   // 상태 {enabled: 관리자가 켰는지, on: 이 사람이 켰는지}, on을 주면 바꾼다
   function state(pid, on) { return call(pid, 'doumi', on === undefined ? {} : { on: !!on }); }
-  return { mount: mount, unmount: unmount, open: open, state: state, shown: shown };
+  // 홈 화면에서는 마스코트를 숨긴다: 홈 위젯 카드가 화면에 보이는 동안 숨기고, 다른 메뉴로 가면 다시 보인다
+  var homeCards = [], homeTimer = null;
+  function onHome() {
+    homeCards = homeCards.filter(function (c) { return c.isConnected; });
+    return homeCards.some(function (c) { var r = c.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+  }
+  function guard() {
+    var m = document.getElementById(MASCOT_ID);
+    if (m) {
+      var hide = onHome();
+      if (hide && m.style.display !== 'none') { m.dataset.bo3dHome = '1'; m.style.display = 'none'; }
+      else if (!hide && m.dataset.bo3dHome) { delete m.dataset.bo3dHome; m.style.display = ''; }
+    }
+    if (!homeCards.length && !(m && m.dataset.bo3dHome)) { clearInterval(homeTimer); homeTimer = null; }
+  }
+  function hideOnHome(card) {
+    if (homeCards.indexOf(card) < 0) homeCards.push(card);
+    guard();
+    if (!homeTimer) homeTimer = setInterval(guard, 500);
+  }
+  return { mount: mount, unmount: unmount, open: open, state: state, shown: shown, hideOnHome: hideOnHome };
 })();

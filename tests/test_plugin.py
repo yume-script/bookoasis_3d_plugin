@@ -401,3 +401,10 @@ def test_doumi_shares_bo3d_ai_connection(prov):
     fakecore.REQUEST_ARGS.clear()
     schema = {f["key"]: f for f in prov.config_schema}
     assert schema["LLM_API_KEY"]["required"] is False and "3D 서재" in schema["LLM_API_KEY"]["label"]
+
+
+def test_home_widget_does_not_show_mascot():
+    src = open(os.path.join(ROOT, "dashboard.src.js"), encoding="utf-8").read()
+    assert "BO3D_DOUMI.mount(" not in src and "BO3D_DOUMI.hideOnHome(card)" in src   # 홈에서는 마스코트를 띄우지 않고 숨김
+    assert "hideOnHome" in open(os.path.join(ROOT, "doumi_mount.js"), encoding="utf-8").read()
+    assert "__bo3dOpenDoumi" in open(os.path.join(ROOT, "script.src.js"), encoding="utf-8").read()
